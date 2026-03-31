@@ -1,0 +1,220 @@
+@import "tailwindcss";
+
+:root {
+  --background: #f2f2f2;
+  --foreground: #333333;
+  --card: #ffffff;
+  --primary: #062c4a;
+  --primary-text: #333333;
+  --secondary-text: #666666;
+  --steel-blue: #1e5f8e;
+  --accent-yellow: #f2d016;
+  --deep-accent-blue: #0f4c75;
+  --vf-border: rgba(6, 44, 74, 0.1);
+  --vf-shadow-sm: 0 1px 2px rgba(6, 44, 74, 0.06);
+  --vf-shadow-md: 0 8px 24px rgba(6, 44, 74, 0.08), 0 2px 8px rgba(6, 44, 74, 0.04);
+  --vf-shadow-lg: 0 20px 50px rgba(6, 44, 74, 0.1);
+  --vf-radius: 1rem;
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-primary: var(--primary);
+  --color-steel-blue: var(--steel-blue);
+  --color-accent-yellow: var(--accent-yellow);
+  --color-deep-accent-blue: var(--deep-accent-blue);
+  --font-sans: var(--font-geist-sans);
+  --font-mono: var(--font-geist-mono);
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+::selection {
+  background: rgba(242, 208, 22, 0.35);
+  color: #062c4a;
+}
+
+/* App shell: soft brand glow without changing palette */
+.vf-app-bg {
+  background-color: var(--background);
+  background-image:
+    radial-gradient(ellipse 100% 80% at 50% -25%, rgba(30, 95, 142, 0.14), transparent 55%),
+    radial-gradient(ellipse 70% 50% at 100% 40%, rgba(242, 208, 22, 0.07), transparent 50%),
+    radial-gradient(ellipse 60% 45% at 0% 90%, rgba(6, 44, 74, 0.06), transparent 50%);
+  min-height: 100vh;
+}
+
+.vf-scrollbar-hide {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.vf-scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
+/* Surfaces */
+.vf-card {
+  border-radius: var(--vf-radius);
+  border: 1px solid var(--vf-border);
+  background: var(--card);
+  box-shadow: var(--vf-shadow-sm);
+}
+
+.vf-card-interactive {
+  border-radius: var(--vf-radius);
+  border: 1px solid var(--vf-border);
+  background: var(--card);
+  box-shadow: var(--vf-shadow-sm);
+  transition:
+    transform 0.2s ease,
+    box-shadow 0.2s ease,
+    border-color 0.2s ease;
+}
+.vf-card-interactive:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--vf-shadow-md);
+  border-color: rgba(30, 95, 142, 0.22);
+}
+
+/* Buttons */
+.vf-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  border-radius: 0.75rem;
+  background: linear-gradient(180deg, #f5dc2a 0%, #f2d016 100%);
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #062c4a;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.35) inset, var(--vf-shadow-sm);
+  transition:
+    transform 0.15s ease,
+    filter 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.vf-btn-primary:hover:not(:disabled) {
+  filter: brightness(0.97);
+  transform: translateY(-1px);
+  box-shadow: var(--vf-shadow-md);
+}
+.vf-btn-primary:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+}
+
+.vf-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  background: #1e5f8e;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #fff;
+  box-shadow: var(--vf-shadow-sm);
+  transition:
+    background 0.15s ease,
+    transform 0.15s ease;
+}
+.vf-btn-secondary:hover:not(:disabled) {
+  background: #0f4c75;
+  transform: translateY(-1px);
+}
+
+.vf-btn-outline {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.75rem;
+  border: 1.5px solid #1e5f8e;
+  background: #fff;
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: #1e5f8e;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    transform 0.15s ease;
+}
+.vf-btn-outline:hover:not(:disabled) {
+  background: rgba(30, 95, 142, 0.06);
+  transform: translateY(-1px);
+}
+
+/* Form controls */
+.vf-input {
+  width: 100%;
+  border-radius: 0.75rem;
+  border: 1px solid rgba(6, 44, 74, 0.14);
+  background: #fff;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.875rem;
+  color: #062c4a;
+  box-shadow: 0 1px 2px rgba(6, 44, 74, 0.04);
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.vf-input::placeholder {
+  color: #888888;
+}
+.vf-input:focus {
+  outline: none;
+  border-color: #1e5f8e;
+  box-shadow: 0 0 0 3px rgba(30, 95, 142, 0.18);
+}
+
+.vf-label {
+  display: block;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: #062c4a;
+}
+
+/* Loading spinner */
+.vf-spinner {
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 9999px;
+  border: 3px solid rgba(30, 95, 142, 0.2);
+  border-top-color: #1e5f8e;
+  animation: vf-spin 0.75s linear infinite;
+}
+
+@keyframes vf-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Founder area subtle mesh */
+.vf-founder-main {
+  position: relative;
+  isolation: isolate;
+}
+.vf-founder-main::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(
+    ellipse 50% 40% at 100% 0%,
+    rgba(30, 95, 142, 0.05),
+    transparent 60%
+  );
+}
