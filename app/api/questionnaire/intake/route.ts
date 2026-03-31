@@ -1,4 +1,6 @@
 import { NextResponse } from 'next/server';
+// Required for pdf.js on Node / Vercel (workers + DOM polyfills). See pdf-parse README (serverless).
+import 'pdf-parse/worker';
 import { PDFParse } from 'pdf-parse';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
 
