@@ -7,11 +7,14 @@ import { authHeaders } from '@/lib/api';
 import { BMC_BLOCKS, emptyBmcBlocks, type BmcBlockKey } from '@/lib/bmc';
 import { LoadingState } from '@/components/LoadingState';
 
+type FeedbackSnap = { at: string; feedback: string; blocks: Record<string, string> };
+
 type CanvasRow = {
   id?: string;
   blocks: Record<string, string>;
   ai_feedback: string | null;
   ai_feedback_at: string | null;
+  feedback_snapshots?: FeedbackSnap[] | null;
 };
 
 function BlockEditor({
@@ -151,6 +154,7 @@ export default function BusinessModelCanvasPage() {
             ...c,
             ai_feedback: data.feedback,
             ai_feedback_at: data.ai_feedback_at ?? null,
+            feedback_snapshots: Array.isArray(data.feedback_snapshots) ? data.feedback_snapshots : c.feedback_snapshots,
           }
         : c
     );
@@ -177,16 +181,16 @@ export default function BusinessModelCanvasPage() {
             <span className="rounded-full bg-sky-100 px-3 py-1 text-[10px] font-bold uppercase tracking-[0.12em] text-sky-900 ring-1 ring-sky-200">
               Strategy tool
             </span>
-            <span className="text-xs font-semibold text-[#666666]">Business Model Canvas</span>
+            <span className="text-xs font-semibold text-[var(--vf-muted)]">Strategy</span>
           </div>
-          <h1 className="mt-3 text-2xl font-bold tracking-tight text-[#062C4A] md:text-3xl">Business model canvas</h1>
-          <p className="mt-2 max-w-2xl text-sm text-[#666666]">
-            Map how you create, deliver, and capture value. AI feedback uses your latest saved business snapshot from the questionnaire.
+          <h1 className="mt-3 text-2xl font-bold tracking-tight text-[var(--vf-text)] md:text-3xl">Business Model Canvas</h1>
+          <p className="mt-2 max-w-2xl text-sm text-[var(--vf-muted)]">
+            Map how you create, deliver, and capture value. AI feedback uses your assessment answers and My Notebook context.
           </p>
         </div>
         <div className="flex w-full flex-wrap gap-2 lg:w-auto lg:justify-end lg:pt-2">
           <Link href="/questionnaire/context-history" className="vf-btn-outline px-4 py-2 text-sm">
-            Snapshots
+            My Notebook
           </Link>
           <button
             type="button"
@@ -211,7 +215,7 @@ export default function BusinessModelCanvasPage() {
         <div className="grid gap-6 lg:grid-cols-12">
           <div className="lg:col-span-8">
             <div className="mb-3 flex items-center justify-between gap-2">
-              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#1E5F8E]">Canvas</p>
+              <p className="text-xs font-semibold uppercase tracking-[0.12em] text-[#1E5F8E]">Blocks</p>
               {saving ? <span className="text-xs text-[#888888]">Saving…</span> : <span className="text-xs text-emerald-700">Saved</span>}
             </div>
 
@@ -294,24 +298,38 @@ export default function BusinessModelCanvasPage() {
                 </span>
                 <div>
                   <h2 className="text-sm font-bold text-[#062C4A]">AI feedback</h2>
-                  <p className="text-xs text-[#666666]">Grounded in your canvas + saved business context.</p>
+                  <p className="text-xs text-[var(--vf-muted)]">Grounded in your canvas, assessment, and My Notebook.</p>
                 </div>
               </div>
-              <p className="mt-3 text-xs text-[#888888]">
-                Save snapshots under Questionnaire → Business context. The more you save, the sharper the feedback.
+              <p className="mt-3 text-xs text-[var(--vf-muted)]">
+                Add notes in My Notebook from the dashboard—the more context, the more useful the feedback.
               </p>
               {canvas?.ai_feedback ? (
-                <div className="mt-4 max-h-[min(70vh,520px)] overflow-auto rounded-xl bg-[#f8fafc] p-4 text-sm leading-relaxed text-[#333333]">
+                <div className="mt-4 max-h-[min(70vh,520px)] overflow-auto rounded-xl bg-[var(--vf-surface-hover)] p-4 text-sm leading-relaxed text-[var(--vf-text)]">
                   <div className="whitespace-pre-wrap font-sans">{canvas.ai_feedback}</div>
                   {canvas.ai_feedback_at && (
-                    <p className="mt-3 text-xs text-[#888888]">
+                    <p className="mt-3 text-xs text-[var(--vf-muted)]">
                       Generated {new Date(canvas.ai_feedback_at).toLocaleString()}
                     </p>
                   )}
                 </div>
               ) : (
-                <p className="mt-4 text-sm text-[#666666]">Run “Get AI feedback” after you add a few blocks.</p>
+                <p className="mt-4 text-sm text-[var(--vf-muted)]">Run “Get AI feedback” after you add a few blocks.</p>
               )}
+
+              {Array.isArray(canvas?.feedback_snapshots) && canvas.feedback_snapshots.length > 1 ? (
+                <div className="mt-6 border-t border-[var(--vf-border)] pt-4">
+                  <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#1E5F8E]">Previous feedback</p>
+                  <ul className="mt-3 max-h-48 space-y-2 overflow-auto text-xs text-[var(--vf-muted)]">
+                    {canvas.feedback_snapshots.slice(1).map((s, i) => (
+                      <li key={`${s.at}-${i}`} className="rounded-lg border border-[var(--vf-border)] bg-[var(--card)] p-2">
+                        <span className="font-semibold text-[var(--vf-text)]">{new Date(s.at).toLocaleString()}</span>
+                        <p className="mt-1 line-clamp-3">{s.feedback}</p>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
             </div>
 
             <div className="rounded-2xl border border-dashed border-[#1E5F8E]/35 bg-[#e8f4fc]/50 p-4 text-center text-sm text-[#555555]">

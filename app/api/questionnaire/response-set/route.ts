@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase-server';
+import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { deleteNotStartedAiChecklistTasks } from '@/lib/ai-checklist-plan';
 
 export async function GET(request: Request) {
   const authHeader = request.headers.get('authorization');
@@ -53,6 +54,15 @@ export async function POST(request: Request) {
 
   const now = new Date().toISOString();
   if (reset) {
+    try {
+      await deleteNotStartedAiChecklistTasks(supabase, user.id);
+    } catch (e) {
+      return NextResponse.json(
+        { error: e instanceof Error ? e.message : 'Could not clear previous tasks.' },
+        { status: 500 }
+      );
+    }
+
     // Start a new draft (do not overwrite existing submitted sets).
     const { data: draftRows } = await supabase
       .from('response_sets')
@@ -126,4 +136,55 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: error.message }, { status: 500 });
   }
   return NextResponse.json(data);
+}
+
+/** Auto-save draft idea text (no snapshot row) — used while typing in assessment. */
+export async function PATCH(request: Request) {
+  const token = getTokenFromRequest(request);
+  const supabase = createServerSupabaseClient(token);
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const body = (await request.json()) as {
+    response_set_id?: string;
+    business_plan_text?: string;
+  };
+  const responseSetId = body.response_set_id?.trim();
+  if (!responseSetId) {
+    return NextResponse.json({ error: 'response_set_id required' }, { status: 400 });
+  }
+
+  const text = typeof body.business_plan_text === 'string' ? body.business_plan_text : '';
+  if (text.length > 120000) {
+    return NextResponse.json({ error: 'Text is too long' }, { status: 400 });
+  }
+
+  const { data: row, error: findErr } = await supabase
+    .from('response_sets')
+    .select('id, status')
+    .eq('id', responseSetId)
+    .eq('user_id', user.id)
+    .maybeSingle();
+
+  if (findErr) return NextResponse.json({ error: findErr.message }, { status: 500 });
+  if (!row || (row as { status?: string }).status !== 'draft') {
+    return NextResponse.json({ error: 'Only draft assessments can be auto-saved' }, { status: 400 });
+  }
+
+  const now = new Date().toISOString();
+  const { data: updated, error } = await supabase
+    .from('response_sets')
+    .update({ business_plan_text: text || null, updated_at: now })
+    .eq('id', responseSetId)
+    .eq('user_id', user.id)
+    .eq('status', 'draft')
+    .select('*')
+    .single();
+
+  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  return NextResponse.json(updated);
 }

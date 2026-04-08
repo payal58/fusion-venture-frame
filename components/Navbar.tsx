@@ -16,11 +16,23 @@ export function Navbar() {
   const { user, role, loading } = useAuth();
   const sc = useOptionalSidebarCollapse();
   const [menuOpen, setMenuOpen] = React.useState(false);
+  const menuRef = React.useRef<HTMLDivElement>(null);
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
     router.push('/');
   };
+
+  React.useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [menuOpen]);
 
   const showSidebarToggle =
     Boolean(sc) &&
@@ -85,31 +97,6 @@ export function Navbar() {
             priority
           />
         </Link>
-        {user ? (
-          <div className="hidden min-w-0 flex-1 items-center md:flex">
-            <div
-              className={
-                lightAppShell
-                  ? 'flex w-full max-w-xl items-center gap-2 rounded-xl border border-[#e8ecf2] bg-[#f4f6f9] px-3 py-2 text-[#062C4A]'
-                  : 'flex w-full max-w-xl items-center gap-2 rounded-xl border border-white/20 bg-white/10 px-3 py-2 text-white/85'
-              }
-            >
-              <span className="text-sm opacity-60" aria-hidden>
-                ⌕
-              </span>
-              <input
-                placeholder={
-                  role === 'admin' ? 'Search founders, submissions, resources…' : 'Search tasks, resources…'
-                }
-                className={
-                  lightAppShell
-                    ? 'w-full bg-transparent text-sm text-[#062C4A] placeholder:text-[#888888] focus:outline-none'
-                    : 'w-full bg-transparent text-sm text-white placeholder:text-white/50 focus:outline-none'
-                }
-              />
-            </div>
-          </div>
-        ) : null}
       </div>
 
       <div className="flex items-center justify-end gap-2">
@@ -140,7 +127,7 @@ export function Navbar() {
             >
               ⚙
             </button>
-            <div className="relative">
+            <div className="relative" ref={menuRef}>
               <button
                 type="button"
                 onClick={() => setMenuOpen((v) => !v)}
@@ -160,9 +147,19 @@ export function Navbar() {
               </button>
               {menuOpen ? (
                 <div
-                  className="absolute right-0 mt-2 w-52 overflow-hidden rounded-2xl border border-[#e8ecf2] bg-white shadow-xl"
+                  className="absolute right-0 mt-2 w-56 overflow-hidden rounded-2xl border border-[#e8ecf2] bg-white shadow-xl"
                   role="menu"
                 >
+                  {role === 'founder' ? (
+                    <Link
+                      href="/settings/startup"
+                      className="block px-4 py-3 text-sm font-semibold text-[#062C4A] hover:bg-[#f8fafc]"
+                      role="menuitem"
+                      onClick={() => setMenuOpen(false)}
+                    >
+                      Startup / idea
+                    </Link>
+                  ) : null}
                   <Link
                     href={settingsHref}
                     className="block px-4 py-3 text-sm font-semibold text-[#062C4A] hover:bg-[#f8fafc]"

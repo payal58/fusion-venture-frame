@@ -108,6 +108,7 @@ CREATE TABLE public.business_model_canvases (
   blocks JSONB NOT NULL DEFAULT '{}'::jsonb,
   ai_feedback TEXT,
   ai_feedback_at TIMESTAMPTZ,
+  feedback_snapshots JSONB NOT NULL DEFAULT '[]'::jsonb,
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   UNIQUE(user_id)
@@ -421,6 +422,7 @@ CREATE POLICY "Admins manage checklist_templates" ON public.checklist_templates 
 CREATE POLICY "Users can read own user_checklist_tasks" ON public.user_checklist_tasks FOR SELECT USING (auth.uid() = user_id);
 CREATE POLICY "Users can update own user_checklist_tasks" ON public.user_checklist_tasks FOR UPDATE USING (auth.uid() = user_id);
 CREATE POLICY "Users can insert user_checklist_tasks for self" ON public.user_checklist_tasks FOR INSERT WITH CHECK (auth.uid() = user_id);
+CREATE POLICY "Users can delete own user_checklist_tasks" ON public.user_checklist_tasks FOR DELETE TO authenticated USING (auth.uid() = user_id);
 CREATE POLICY "Consultants can read/update assigned user_checklist_tasks" ON public.user_checklist_tasks FOR SELECT USING (
   EXISTS (SELECT 1 FROM public.consultant_assignments ca WHERE ca.founder_id = user_checklist_tasks.user_id AND ca.consultant_id = auth.uid())
 );

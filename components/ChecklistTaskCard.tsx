@@ -50,17 +50,6 @@ const BADGE: Record<
   },
 };
 
-const PRIORITY: Record<
-  TaskStatus,
-  { label: string; className: string }
-> = {
-  rejected: { label: 'HIGH', className: 'bg-red-50 text-red-800 ring-1 ring-red-100' },
-  submitted: { label: 'MEDIUM', className: 'bg-amber-50 text-amber-900 ring-1 ring-amber-100' },
-  in_progress: { label: 'MEDIUM', className: 'bg-amber-50 text-amber-900 ring-1 ring-amber-100' },
-  pending: { label: 'LOW', className: 'bg-[#eef1f5] text-[#555555] ring-1 ring-[#dde3ea]' },
-  approved: { label: 'DONE', className: 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-100' },
-};
-
 function formatWhen(iso: string | null | undefined): string {
   if (!iso) return '—';
   try {
@@ -92,7 +81,6 @@ export function ChecklistTaskCard({
   const lastActivity = evidence.length > 0 ? evidence[0]?.created_at : taskUpdatedAt ?? null;
   const hasEvidence = evidence.length > 0;
   const badge = BADGE[status];
-  const priority = PRIORITY[status];
   const needsAction = status === 'rejected';
 
   const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -177,11 +165,6 @@ export function ChecklistTaskCard({
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
               <h3 className="text-[15px] font-bold leading-snug text-[#062C4A]">{title}</h3>
-              <span
-                className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em] ${priority.className}`}
-              >
-                {priority.label}
-              </span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-[0.06em] ${badge.className}`}
               >

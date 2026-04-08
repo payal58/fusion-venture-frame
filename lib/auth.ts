@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { supabase } from '@/lib/supabase';
 import type { Session, User } from '@supabase/supabase-js';
 import type { Profile } from '@/lib/types';
@@ -12,6 +12,8 @@ export function useAuth() {
   const [profile, setProfile] = useState<Profile | null>(null);
   const [role, setRole] = useState<Role>(null);
   const [loading, setLoading] = useState(true);
+  /** Avoid flashing loading + refetching profile on token refresh (common when switching browser tabs). */
+  const lastProfileFetchedForUserId = useRef<string | null>(null);
 
   async function fetchProfile(userId: string) {
     const { data } = await supabase
@@ -28,14 +30,27 @@ export function useAuth() {
     const syncFromSession = async (session: Session | null) => {
       if (!isMounted) return;
       if (session?.user) {
-        setLoading(true);
+        const uid = session.user.id;
         setUser(session.user);
-        const loadedProfile = await fetchProfile(session.user.id);
-        if (!isMounted) return;
-        setProfile(loadedProfile);
-        setRole(loadedProfile?.role ?? null);
-        setLoading(false);
+
+        if (lastProfileFetchedForUserId.current === uid) {
+          return;
+        }
+
+        lastProfileFetchedForUserId.current = uid;
+        setLoading(true);
+        try {
+          const loadedProfile = await fetchProfile(uid);
+          if (!isMounted) return;
+          setProfile(loadedProfile);
+          setRole(loadedProfile?.role ?? null);
+        } catch {
+          lastProfileFetchedForUserId.current = null;
+        } finally {
+          if (isMounted) setLoading(false);
+        }
       } else {
+        lastProfileFetchedForUserId.current = null;
         setUser(null);
         setProfile(null);
         setRole(null);

@@ -1,37 +1,30 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 
-type ListedModel = {
-  name?: string; // e.g. "models/gemini-1.5-flash"
-  supportedGenerationMethods?: string[]; // e.g. ["generateContent", ...]
-};
+const DEFAULT_MODEL_CANDIDATES = ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-flash-latest'] as const;
 
-let cachedGenerateContentModel: string | null = null;
-
-async function listModels(): Promise<ListedModel[]> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) return [];
-  const url = `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`;
-  const res = await fetch(url, { method: 'GET' });
-  if (!res.ok) return [];
-  const data = (await res.json().catch(() => null)) as { models?: ListedModel[] } | null;
-  return Array.isArray(data?.models) ? data.models : [];
+function stripCodeFences(text: string): string {
+  return text
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
 }
 
-async function pickGenerateContentModel(): Promise<string | null> {
-  if (cachedGenerateContentModel) return cachedGenerateContentModel;
-  const configured = process.env.GEMINI_MODEL?.trim();
-  if (configured) {
-    cachedGenerateContentModel = configured;
-    return configured;
-  }
-  const models = await listModels();
-  const best =
-    models.find((m) => (m.supportedGenerationMethods ?? []).includes('generateContent') && (m.name ?? '').includes('gemini-2')) ??
-    models.find((m) => (m.supportedGenerationMethods ?? []).includes('generateContent') && (m.name ?? '').includes('gemini')) ??
-    null;
-  const picked = best?.name?.replace(/^models\//, '') ?? null;
-  cachedGenerateContentModel = picked;
-  return picked;
+/** Extract JSON object/array from model output (handles extra prose or fences). */
+function extractJsonString(raw: string): string {
+  const trimmed = stripCodeFences(raw);
+  const startObj = trimmed.indexOf('{');
+  const startArr = trimmed.indexOf('[');
+  let start = -1;
+  if (startObj >= 0 && startArr >= 0) start = Math.min(startObj, startArr);
+  else if (startObj >= 0) start = startObj;
+  else if (startArr >= 0) start = startArr;
+  if (start < 0) return trimmed;
+  const lastObj = trimmed.lastIndexOf('}');
+  const lastArr = trimmed.lastIndexOf(']');
+  const end = Math.max(lastObj, lastArr);
+  if (end > start) return trimmed.slice(start, end + 1);
+  return trimmed;
 }
 
 export function getGeminiModel(modelName?: string) {
@@ -41,33 +34,70 @@ export function getGeminiModel(modelName?: string) {
   return client.getGenerativeModel({ model: modelName ?? 'gemini-2.0-flash' });
 }
 
+function jsonCandidates(): string[] {
+  const configured = process.env.GEMINI_MODEL?.trim();
+  if (configured) return [configured];
+  return [...DEFAULT_MODEL_CANDIDATES];
+}
+
+async function generateJsonWithGeminiForModel<T>(modelName: string, prompt: string): Promise<T> {
+  const model = getGeminiModel(modelName);
+  if (!model) throw new Error('Gemini model init failed');
+
+  const parse = (text: string): T => {
+    const jsonStr = extractJsonString(text);
+    return JSON.parse(jsonStr) as T;
+  };
+
+  try {
+    const result = await model.generateContent({
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        maxOutputTokens: 8192,
+        responseMimeType: 'application/json',
+      },
+    });
+    const text = result.response.text();
+    return parse(text);
+  } catch (first) {
+    try {
+      const result = await model.generateContent({
+        contents: [
+          {
+            role: 'user',
+            parts: [
+              {
+                text: `${prompt}\n\nOutput a single valid JSON value only. No markdown, no commentary.`,
+              },
+            ],
+          },
+        ],
+        generationConfig: { maxOutputTokens: 8192 },
+      });
+      const text = result.response.text();
+      return parse(text);
+    } catch (second) {
+      const m1 = first instanceof Error ? first.message : String(first);
+      const m2 = second instanceof Error ? second.message : String(second);
+      throw new Error(`[${modelName}] ${m1} | json-fallback: ${m2}`);
+    }
+  }
+}
+
 export async function generateJsonWithGemini<T>(prompt: string): Promise<T> {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is not configured');
   }
-  const modelName = (await pickGenerateContentModel()) ?? process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
-  try {
-    const model = getGeminiModel(modelName);
-    if (!model) throw new Error('Gemini model init failed');
-    const result = await model.generateContent(prompt);
-    const text = result.response.text();
-    const normalized = text
-      .replace(/^```json\s*/i, '')
-      .replace(/^```\s*/i, '')
-      .replace(/\s*```$/i, '')
-      .trim();
-    return JSON.parse(normalized) as T;
-  } catch (err) {
-    const available = await listModels();
-    const supported = available
-      .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
-      .map((m) => m.name)
-      .filter(Boolean)
-      .slice(0, 50);
-    const hint = supported.length ? `Supported models (generateContent): ${supported.join(', ')}` : 'Could not list supported models.';
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`[${modelName}] ${msg}. ${hint}`);
+  const names = jsonCandidates();
+  let lastErr: Error | null = null;
+  for (const modelName of names) {
+    try {
+      return await generateJsonWithGeminiForModel<T>(modelName, prompt);
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
   }
+  throw lastErr ?? new Error('Gemini JSON generation failed');
 }
 
 /** Plain-text / markdown generation (no JSON parse). */
@@ -75,14 +105,17 @@ export async function generateTextWithGemini(prompt: string): Promise<string> {
   if (!process.env.GEMINI_API_KEY) {
     throw new Error('GEMINI_API_KEY is not configured');
   }
-  const modelName = (await pickGenerateContentModel()) ?? process.env.GEMINI_MODEL ?? 'gemini-2.0-flash';
-  try {
-    const model = getGeminiModel(modelName);
-    if (!model) throw new Error('Gemini model init failed');
-    const result = await model.generateContent(prompt);
-    return result.response.text().trim();
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    throw new Error(`[${modelName}] ${msg}`);
+  const names = jsonCandidates();
+  let lastErr: Error | null = null;
+  for (const modelName of names) {
+    try {
+      const model = getGeminiModel(modelName);
+      if (!model) continue;
+      const result = await model.generateContent(prompt);
+      return result.response.text().trim();
+    } catch (e) {
+      lastErr = e instanceof Error ? e : new Error(String(e));
+    }
   }
+  throw lastErr ?? new Error('Gemini text generation failed');
 }

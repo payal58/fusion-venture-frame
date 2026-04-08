@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
 
   const { data: row, error } = await supabase
     .from('business_model_canvases')
-    .select('id, blocks, ai_feedback, ai_feedback_at, updated_at, created_at')
+    .select('id, blocks, ai_feedback, ai_feedback_at, feedback_snapshots, updated_at, created_at')
     .eq('user_id', user.id)
     .maybeSingle();
 
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
     const { data: inserted, error: insErr } = await supabase
       .from('business_model_canvases')
       .insert({ user_id: user.id, blocks: {} })
-      .select('id, blocks, ai_feedback, ai_feedback_at, updated_at, created_at')
+      .select('id, blocks, ai_feedback, ai_feedback_at, feedback_snapshots, updated_at, created_at')
       .single();
     if (insErr) return NextResponse.json({ error: insErr.message }, { status: 500 });
     return NextResponse.json({ ...inserted, blocks: normalizeBlocks(inserted.blocks) });

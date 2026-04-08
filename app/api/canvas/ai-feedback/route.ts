@@ -46,6 +46,41 @@ async function loadBusinessSnapshotContext(
   return parts.join('\n').trim() || 'No saved business snapshots yet. Feedback will rely on the canvas text only.';
 }
 
+async function loadLatestAssessmentQa(
+  supabase: ReturnType<typeof createServerSupabaseClient>,
+  userId: string
+): Promise<string> {
+  const { data: rs } = await supabase
+    .from('response_sets')
+    .select('ai_followup_questions, ai_followup_answers, status, submitted_at')
+    .eq('user_id', userId)
+    .order('updated_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  if (!rs) return '(No assessment data yet.)';
+
+  const questions = Array.isArray(rs.ai_followup_questions) ? rs.ai_followup_questions : [];
+  const answers =
+    rs.ai_followup_answers && typeof rs.ai_followup_answers === 'object'
+      ? (rs.ai_followup_answers as Record<string, string>)
+      : {};
+
+  if (questions.length === 0) return '(Assessment questions not generated or cleared.)';
+
+  const lines: string[] = [];
+  for (const q of questions as { id?: string; question?: string; options?: { id: string; label: string }[] }[]) {
+    const id = q.id ?? '';
+    const picked = answers[id] ?? '';
+    const label =
+      q.options?.find((o) => o.id === picked)?.label ?? (picked ? `option id: ${picked}` : '(no answer)');
+    lines.push(`Q: ${q.question ?? ''}\nA: ${label}`);
+  }
+  return [`Status: ${(rs as { status?: string }).status ?? 'unknown'}`, ...lines].join('\n\n');
+}
+
+type FeedbackSnapshot = { at: string; feedback: string; blocks: Record<string, string> };
+
 export async function POST(request: NextRequest) {
   const token = getTokenFromRequest(request);
   const supabase = createServerSupabaseClient(token);
@@ -63,7 +98,7 @@ export async function POST(request: NextRequest) {
 
   const { data: row } = await supabase
     .from('business_model_canvases')
-    .select('id, blocks')
+    .select('id, blocks, feedback_snapshots')
     .eq('user_id', user.id)
     .maybeSingle();
 
@@ -73,30 +108,37 @@ export async function POST(request: NextRequest) {
       : ((row?.blocks as Record<string, string>) ?? {});
 
   const snapshotContext = await loadBusinessSnapshotContext(supabase, user.id);
+  const assessmentQa = await loadLatestAssessmentQa(supabase, user.id);
 
   const canvasLines = BMC_BLOCKS.map((b) => {
     const text = (blocks[b.key] ?? '').trim() || '(empty)';
     return `### ${b.label}\n${text}`;
   }).join('\n\n');
 
-  const prompt = `You are an experienced startup mentor and venture analyst for VentureFrame / Fusion.
+  const prompt = `You are a supportive startup coach helping someone practice filling out a Business Model Canvas.
 
-The founder filled a Business Model Canvas. You also have their saved business context snapshots from the platform (questionnaire intake, business plan notes, etc.).
+This canvas describes the SAME venture / idea the platform already built a simple assessment for. Use the assessment answers to stay consistent when you comment on the canvas.
 
-## Saved business context (from platform)
+## Saved business context (from "My Notebook" / questionnaire)
 ${snapshotContext}
 
-## Business Model Canvas (founder input)
+## Latest adaptive assessment (plain-language Q&A — same idea)
+${assessmentQa}
+
+## Current Business Model Canvas (founder input)
 ${canvasLines}
 
 ## Instructions
-Write structured feedback in Markdown:
-- Start with a short executive summary (2–4 sentences).
-- Use ## headings: Strengths, Gaps & risks, Suggested experiments (next 2 weeks), Canvas coherence
-- Under "Suggested experiments", use a numbered list of 3–5 concrete, testable actions.
-- Reference specific canvas sections when relevant.
-- If many sections are empty, say so and prioritize what to fill first.
-- Keep total length under 900 words. Be direct and practical, not generic.`;
+Give feedback as if they are learning by doing. Use clear language (not corporate jargon).
+
+Write structured feedback in Markdown with these sections:
+- **Summary** — 2–4 sentences.
+- **Strengths** — bullet list; point to specific canvas sections.
+- **Limitations & gaps** — what is missing, unclear, or risky; be direct but kind.
+- **Drawbacks or tensions** — trade-offs they should watch (e.g. cost vs reach).
+- **Practice tips** — 3–5 numbered ideas to improve the weakest areas in the next week.
+
+Keep under 1000 words. Reference both the assessment and the canvas when useful. If many blocks are empty, say so and suggest what to fill first.`;
 
   let feedback: string;
   try {
@@ -108,10 +150,26 @@ Write structured feedback in Markdown:
 
   const now = new Date().toISOString();
 
+  const snapshotEntry: FeedbackSnapshot = {
+    at: now,
+    feedback,
+    blocks: { ...blocks },
+  };
+
+  const prevSnaps = Array.isArray((row as { feedback_snapshots?: unknown })?.feedback_snapshots)
+    ? ((row as { feedback_snapshots: FeedbackSnapshot[] }).feedback_snapshots ?? [])
+    : [];
+  const merged = [snapshotEntry, ...prevSnaps].slice(0, 25);
+
   if (row?.id) {
     const { error } = await supabase
       .from('business_model_canvases')
-      .update({ ai_feedback: feedback, ai_feedback_at: now, updated_at: now })
+      .update({
+        ai_feedback: feedback,
+        ai_feedback_at: now,
+        feedback_snapshots: merged,
+        updated_at: now,
+      })
       .eq('id', row.id)
       .eq('user_id', user.id);
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
@@ -121,10 +179,11 @@ Write structured feedback in Markdown:
       blocks: body.blocks ?? {},
       ai_feedback: feedback,
       ai_feedback_at: now,
+      feedback_snapshots: merged,
       updated_at: now,
     });
     if (error) return NextResponse.json({ error: error.message }, { status: 500 });
   }
 
-  return NextResponse.json({ feedback, ai_feedback_at: now });
+  return NextResponse.json({ feedback, ai_feedback_at: now, feedback_snapshots: merged });
 }

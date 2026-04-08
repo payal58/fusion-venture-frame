@@ -195,8 +195,8 @@ export default function ContextHistoryCanvasPage() {
           className="pointer-events-none absolute -right-16 top-0 h-48 w-48 rounded-full bg-[#F2D016]/15 blur-3xl"
           aria-hidden
         />
-        <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#F2D016]/95">Business context canvas</p>
-        <h1 className="mt-2 text-2xl font-bold tracking-tight md:text-3xl">Saved context history</h1>
+        <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-[#F2D016]/95">My Notebook</p>
+        <h1 className="mt-2 text-2xl font-bold tracking-tight md:text-3xl">Your idea & snapshots</h1>
         <p className="mt-2 max-w-2xl text-sm leading-relaxed text-white/88">
           Every time you save a snapshot from the assessment, a new version is kept here. Browse older versions, edit
           notes, or save a new version from the editor without losing the past.

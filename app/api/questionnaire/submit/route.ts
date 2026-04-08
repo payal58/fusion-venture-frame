@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { createServerSupabaseClient } from '@/lib/supabase-server';
 import { getStageFromScore, calculateTotalScore } from '@/lib/stage-engine';
 import {
+  deleteNotStartedAiChecklistTasks,
   generatePlanWithGemini,
   persistAiGeneratedPlan,
   type AiMcq,
@@ -9,6 +10,8 @@ import {
   type ExistingRoadmapRow,
 } from '@/lib/ai-checklist-plan';
 import { getMergedFounderContextForAi } from '@/lib/founder-context';
+import { scoreAssessmentWithGemini, type AdaptiveMcq } from '@/lib/adaptive-assessment';
+import type { BusinessStageName } from '@/lib/types';
 
 export async function POST(request: Request) {
   const authHeader = request.headers.get('authorization');
@@ -68,46 +71,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: resError.message }, { status: 500 });
   }
 
-  const questionIds = [...new Set((responses ?? []).map((r: { question_id: string }) => r.question_id))];
-  const { data: questions } = await supabase.from('questions').select('id, max_score').in('id', questionIds);
-  const maxScoreByQuestion = Object.fromEntries(
-    (questions ?? []).map((q: { id: string; max_score: number }) => [q.id, q.max_score ?? 5])
-  );
-
-  const answers = (responses ?? []).map((r: { question_id: string; value: unknown }) => ({
-    value: r.value,
-    max_score: maxScoreByQuestion[r.question_id] ?? 5,
-  }));
-  const score = Math.min(100, calculateTotalScore(answers));
-  const stage = getStageFromScore(score);
-
-  const now = new Date().toISOString();
-
-  await supabase
-    .from('response_sets')
-    .update({
-      status: 'submitted',
-      submitted_at: now,
-      updated_at: now,
-    })
-    .eq('id', response_set_id)
-    .eq('user_id', user.id);
-
-  const { error: stageError } = await supabase.from('business_stage').upsert(
-    {
-      user_id: user.id,
-      questionnaire_id: responseSet.questionnaire_id,
-      stage,
-      score,
-      submitted_at: now,
-    },
-    { onConflict: 'user_id,questionnaire_id' }
-  );
-
-  if (stageError) {
-    return NextResponse.json({ error: stageError.message }, { status: 500 });
-  }
-
   const followupAnswers =
     body.followup_answers ??
     (((responseSet as { ai_followup_answers?: Record<string, string | string[]> | null }).ai_followup_answers as Record<
@@ -115,17 +78,7 @@ export async function POST(request: Request) {
       string | string[]
     >) ?? {});
 
-  await supabase
-    .from('response_sets')
-    .update({
-      ai_followup_questions: Array.isArray(body.followup_questions) ? body.followup_questions : [],
-      ai_followup_answers: followupAnswers,
-      updated_at: now,
-    })
-    .eq('id', response_set_id)
-    .eq('user_id', user.id);
-
-  const followupQuestions = Array.isArray(body.followup_questions)
+  const followupQuestions: AiMcq[] = Array.isArray(body.followup_questions)
     ? body.followup_questions.filter(
         (q) => typeof q?.id === 'string' && typeof q?.question === 'string' && Array.isArray(q?.options)
       )
@@ -135,6 +88,18 @@ export async function POST(request: Request) {
           .filter((q) => typeof q?.id === 'string' && typeof q?.question === 'string' && Array.isArray(q?.options))
       : [];
 
+  const questionIds = [...new Set((responses ?? []).map((r: { question_id: string }) => r.question_id))];
+  const { data: questions } = await supabase.from('questions').select('id, max_score').in('id', questionIds);
+  const maxScoreByQuestion = Object.fromEntries(
+    (questions ?? []).map((q: { id: string; max_score: number }) => [q.id, q.max_score ?? 5])
+  );
+
+  const dbAnswers = (responses ?? []).map((r: { question_id: string; value: unknown }) => ({
+    value: r.value,
+    max_score: maxScoreByQuestion[r.question_id] ?? 5,
+  }));
+  const hasDbScores = dbAnswers.length > 0;
+
   const { data: histRows } = await supabase
     .from('response_set_context_history')
     .select('business_plan_text, business_plan_file_name, notes, created_at')
@@ -143,19 +108,104 @@ export async function POST(request: Request) {
     .order('created_at', { ascending: false })
     .limit(1);
 
-  const latest = (histRows ?? [])[0] as
+  const latestHist = (histRows ?? [])[0] as
     | { business_plan_text?: string | null; business_plan_file_name?: string | null; notes?: string | null; created_at?: string }
     | undefined;
-  const snapshotArchive = latest
+  const snapshotArchive = latestHist
     ? [
-        latest.business_plan_text?.trim() ? `text:${latest.business_plan_text.trim().slice(0, 5000)}` : null,
-        latest.notes?.trim() ? `notes:${latest.notes.trim().slice(0, 2000)}` : null,
-        latest.business_plan_file_name ? `file:${latest.business_plan_file_name}` : null,
-        latest.created_at ? `at:${latest.created_at}` : null,
+        latestHist.business_plan_text?.trim() ? `text:${latestHist.business_plan_text.trim().slice(0, 5000)}` : null,
+        latestHist.notes?.trim() ? `notes:${latestHist.notes.trim().slice(0, 2000)}` : null,
+        latestHist.business_plan_file_name ? `file:${latestHist.business_plan_file_name}` : null,
+        latestHist.created_at ? `at:${latestHist.created_at}` : null,
       ]
         .filter(Boolean)
         .join(' | ')
     : '';
+
+  let score: number;
+  let stage: BusinessStageName;
+  let inferredIndustry: string | null = null;
+  let stageRationaleInternal: string | null = null;
+
+  if (hasDbScores) {
+    score = Math.min(100, calculateTotalScore(dbAnswers));
+    stage = getStageFromScore(score);
+  } else {
+    const flatAnswers: Record<string, string> = {};
+    for (const [k, v] of Object.entries(followupAnswers)) {
+      flatAnswers[k] = Array.isArray(v) ? v[0] ?? '' : String(v ?? '');
+    }
+    const allAnswered =
+      followupQuestions.length > 0 &&
+      followupQuestions.every((q) => (flatAnswers[q.id] ?? '').trim().length > 0);
+    if (!allAnswered) {
+      return NextResponse.json(
+        { error: 'Generate and answer all personalized questions before submitting.' },
+        { status: 400 }
+      );
+    }
+    try {
+      const businessContext = ((responseSet as { business_plan_text?: string | null }).business_plan_text ?? '').trim();
+      const gemini = await scoreAssessmentWithGemini({
+        businessContext: businessContext || snapshotArchive.slice(0, 8000),
+        questions: followupQuestions as AdaptiveMcq[],
+        answers: flatAnswers,
+        snapshotArchive,
+      });
+      score = gemini.score;
+      stage = gemini.stage;
+      inferredIndustry = gemini.inferred_industry;
+      stageRationaleInternal = gemini.stage_rationale;
+    } catch (e) {
+      return NextResponse.json(
+        { error: 'Could not score assessment. Try again.', detail: e instanceof Error ? e.message : String(e) },
+        { status: 502 }
+      );
+    }
+  }
+
+  const now = new Date().toISOString();
+
+  await supabase
+    .from('response_sets')
+    .update({
+      status: 'submitted',
+      submitted_at: now,
+      updated_at: now,
+      ai_followup_questions: followupQuestions,
+      ai_followup_answers: followupAnswers,
+    })
+    .eq('id', response_set_id)
+    .eq('user_id', user.id);
+
+  const stageRow: Record<string, unknown> = {
+    user_id: user.id,
+    questionnaire_id: responseSet.questionnaire_id,
+    stage,
+    score,
+    submitted_at: now,
+  };
+  if (!hasDbScores) {
+    stageRow.inferred_industry = inferredIndustry;
+    stageRow.stage_rationale = stageRationaleInternal;
+  }
+
+  const { error: stageError } = await supabase.from('business_stage').upsert(stageRow, {
+    onConflict: 'user_id,questionnaire_id',
+  });
+
+  if (stageError) {
+    return NextResponse.json({ error: stageError.message }, { status: 500 });
+  }
+
+  try {
+    await deleteNotStartedAiChecklistTasks(supabase, user.id);
+  } catch (e) {
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Could not refresh checklist tasks.' },
+      { status: 500 }
+    );
+  }
 
   const [{ data: existingChecklistRows }, { data: existingRoadmapRows }, founderCtx] = await Promise.all([
     supabase

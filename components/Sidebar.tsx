@@ -5,16 +5,21 @@ import { usePathname } from 'next/navigation';
 
 const links = [
   { href: '/dashboard', label: 'Dashboard' },
-  { href: '/questionnaire', label: 'Questionnaire' },
-  { href: '/canvas', label: 'Canvas' },
+  { href: '/questionnaire', label: 'Assessment' },
+  { href: '/questionnaire/context-history', label: 'My Notebook' },
+  { href: '/canvas', label: 'Business Model Canvas' },
   { href: '/tasks', label: 'Tasks' },
   { href: '/roadmap', label: 'Roadmap' },
   { href: '/resources', label: 'Resources' },
-  { href: '/settings/startup', label: 'Startup' },
 ];
 
 function navActive(pathname: string, href: string) {
-  if (href === '/questionnaire') return pathname.startsWith('/questionnaire');
+  if (href === '/questionnaire/context-history') {
+    return pathname.startsWith('/questionnaire/context-history');
+  }
+  if (href === '/questionnaire') {
+    return pathname.startsWith('/questionnaire') && !pathname.startsWith('/questionnaire/context-history');
+  }
   return pathname === href || (href !== '/' && pathname.startsWith(`${href}/`));
 }
 

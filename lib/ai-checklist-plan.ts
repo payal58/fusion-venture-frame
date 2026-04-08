@@ -1,6 +1,17 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { generateJsonWithGemini, getGeminiModel } from '@/lib/gemini';
 
+/** Remove AI-generated checklist items the founder never started (pending). Keeps in_progress, submitted, approved, rejected. */
+export async function deleteNotStartedAiChecklistTasks(supabase: SupabaseClient, userId: string): Promise<void> {
+  const { error } = await supabase
+    .from('user_checklist_tasks')
+    .delete()
+    .eq('user_id', userId)
+    .eq('status', 'pending')
+    .is('template_id', null);
+  if (error) throw new Error(error.message);
+}
+
 export type AiMcq = { id: string; question: string; options: { id: string; label: string }[] };
 
 export type AiGeneratedPlan = {

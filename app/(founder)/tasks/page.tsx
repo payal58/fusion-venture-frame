@@ -25,6 +25,7 @@ export default function TasksPage() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [loadingTasks, setLoadingTasks] = useState(true);
   const [stageLabel, setStageLabel] = useState<string | null>(null);
+  const [checklistIntroOpen, setChecklistIntroOpen] = useState(false);
 
   const fetchTasks = useCallback(async () => {
     const token = await getAccessToken();
@@ -34,25 +35,37 @@ export default function TasksPage() {
       setTasks(Array.isArray(data) ? data : []);
     }
     setLoadingTasks(false);
-  }, [getAccessToken]);
+  }, []);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
     fetchTasks();
-  }, [user, fetchTasks]);
+  }, [user?.id, fetchTasks]);
 
   useEffect(() => {
-    if (!user) return;
+    if (typeof window === 'undefined') return;
+    if (sessionStorage.getItem('vf_checklist_intro') === '1') {
+      sessionStorage.removeItem('vf_checklist_intro');
+      setChecklistIntroOpen(true);
+    }
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    let cancelled = false;
     (async () => {
       const token = await getAccessToken();
       const res = await fetch('/api/stage', { headers: authHeaders(token) });
-      if (!res.ok) return;
+      if (!res.ok || cancelled) return;
       const data = await res.json();
-      if (data?.stage) {
+      if (data?.stage && !cancelled) {
         setStageLabel(String(data.stage).replace(/_/g, ' '));
       }
     })();
-  }, [user, getAccessToken]);
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   const handleStatusChange = useCallback(
     async (taskId: string, status: TaskStatus, feedback?: string) => {
@@ -70,7 +83,7 @@ export default function TasksPage() {
         );
       }
     },
-    [getAccessToken]
+    []
   );
 
   const handleUploadEvidence = useCallback(
@@ -86,7 +99,7 @@ export default function TasksPage() {
       });
       if (res.ok) fetchTasks();
     },
-    [getAccessToken, fetchTasks]
+    [fetchTasks]
   );
 
   const openEvidence = useCallback(
@@ -97,7 +110,7 @@ export default function TasksPage() {
       if (!res.ok) return;
       if (data?.url) window.open(data.url, '_blank', 'noopener,noreferrer');
     },
-    [getAccessToken]
+    []
   );
 
   const completed = tasks.filter((t) => t.status === 'approved').length;
@@ -124,6 +137,32 @@ export default function TasksPage() {
 
   return (
     <div className="w-full">
+      {checklistIntroOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[#062C4A]/40 p-4 backdrop-blur-[2px]"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="checklist-intro-title"
+        >
+          <div className="vf-card max-w-md p-6 shadow-[0_20px_50px_rgba(6,44,74,0.2)]">
+            <h2 id="checklist-intro-title" className="text-lg font-bold text-[#062C4A]">
+              Your checklist is ready
+            </h2>
+            <p className="mt-3 text-sm leading-relaxed text-[#444444]">
+              This is your current task list based on your business context and latest assessment. Work through items in
+              order, upload evidence, and submit for review when you are ready.
+            </p>
+            <button
+              type="button"
+              className="vf-btn-primary mt-6 w-full py-2.5 text-sm font-semibold"
+              onClick={() => setChecklistIntroOpen(false)}
+            >
+              Got it
+            </button>
+          </div>
+        </div>
+      )}
+
       <nav className="flex flex-wrap items-center gap-1.5 text-sm text-[#888888]" aria-label="Breadcrumb">
         <Link href="/dashboard" className="font-medium hover:text-[#062C4A] hover:underline">
           Home
@@ -141,8 +180,8 @@ export default function TasksPage() {
           </span>
           <h1 className="mt-3 text-3xl font-bold tracking-tight text-[#062C4A] md:text-4xl">Checklist</h1>
           <p className="mt-3 max-w-2xl text-sm leading-relaxed text-[#555555] md:text-base">
-            Work through phase tasks in priority order. Upload evidence, submit for review, and resolve feedback so your
-            venture stays execution-ready.
+            Work through your tasks in order. Upload evidence, submit for review, and resolve feedback so your venture stays
+            execution-ready.
           </p>
         </div>
 
