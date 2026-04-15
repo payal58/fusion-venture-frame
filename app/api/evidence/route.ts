@@ -1,6 +1,8 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { logEvent } from '@/lib/logger';
+import { validateEvidenceUpload } from '@/lib/upload-validation';
 
 export async function POST(request: NextRequest) {
   const token = getTokenFromRequest(request);
@@ -16,7 +18,13 @@ export async function POST(request: NextRequest) {
   const user_task_id = formData.get('user_task_id') as string | null;
 
   if (!file || !user_task_id) {
-    return NextResponse.json({ error: 'file and user_task_id required' }, { status: 400 });
+    return NextResponse.json({ error: 'file and user_task_id required', code: 'MISSING_FIELDS' }, { status: 400 });
+  }
+
+  const validated = validateEvidenceUpload(file);
+  if (!validated.ok) {
+    logEvent('warn', 'evidence_upload_rejected', { userId: user.id, reason: validated.error });
+    return NextResponse.json({ error: validated.error, code: 'INVALID_UPLOAD' }, { status: 400 });
   }
 
   const { data: task } = await supabase
@@ -53,7 +61,9 @@ export async function POST(request: NextRequest) {
     .single();
 
   if (error) {
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    logEvent('error', 'evidence_db_insert_failed', { userId: user.id, detail: error.message });
+    return NextResponse.json({ error: error.message, code: 'DB_INSERT_FAILED' }, { status: 500 });
   }
+  logEvent('info', 'evidence_upload_ok', { userId: user.id, task_id: user_task_id, bytes: file.size });
   return NextResponse.json(row);
 }

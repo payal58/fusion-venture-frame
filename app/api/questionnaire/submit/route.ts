@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase-server';
+import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { jsonAiFailure, jsonAiSuccess, enforceAiRateLimit } from '@/lib/api-ai-route';
+import { logEvent } from '@/lib/logger';
 import { getStageFromScore, calculateTotalScore } from '@/lib/stage-engine';
 import {
   deleteNotStartedAiChecklistTasks,
@@ -14,8 +16,7 @@ import { scoreAssessmentWithGemini, type AdaptiveMcq } from '@/lib/adaptive-asse
 import type { BusinessStageName } from '@/lib/types';
 
 export async function POST(request: Request) {
-  const authHeader = request.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s/i, '') ?? null;
+  const token = getTokenFromRequest(request);
   const supabase = createServerSupabaseClient(token);
 
   const {
@@ -24,6 +25,9 @@ export async function POST(request: Request) {
   if (!user) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
+
+  const rl = await enforceAiRateLimit(supabase, 'submit', user.id);
+  if (rl) return rl;
 
   const body = (await request.json()) as {
     response_set_id?: string;
@@ -145,6 +149,7 @@ export async function POST(request: Request) {
       );
     }
     try {
+      logEvent('info', 'questionnaire_submit_score_start', { userId: user.id, stage: 'gemini_score' });
       const businessContext = ((responseSet as { business_plan_text?: string | null }).business_plan_text ?? '').trim();
       const gemini = await scoreAssessmentWithGemini({
         businessContext: businessContext || snapshotArchive.slice(0, 8000),
@@ -156,11 +161,9 @@ export async function POST(request: Request) {
       stage = gemini.stage;
       inferredIndustry = gemini.inferred_industry;
       stageRationaleInternal = gemini.stage_rationale;
+      logEvent('info', 'questionnaire_submit_score_ok', { userId: user.id, stage: 'gemini_score', success: true });
     } catch (e) {
-      return NextResponse.json(
-        { error: 'Could not score assessment. Try again.', detail: e instanceof Error ? e.message : String(e) },
-        { status: 502 }
-      );
+      return jsonAiFailure('questionnaire_submit_score_failed', user.id, 'gemini_score', e, 502);
     }
   }
 
@@ -200,9 +203,15 @@ export async function POST(request: Request) {
 
   try {
     await deleteNotStartedAiChecklistTasks(supabase, user.id);
+    logEvent('info', 'questionnaire_submit_pending_cleared', { userId: user.id, stage: 'checklist_prune' });
   } catch (e) {
+    logEvent('error', 'questionnaire_submit_pending_clear_failed', {
+      userId: user.id,
+      stage: 'checklist_prune',
+      detail: e instanceof Error ? e.message : String(e),
+    });
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : 'Could not refresh checklist tasks.' },
+      { error: e instanceof Error ? e.message : 'Could not refresh checklist tasks.', code: 'CHECKLIST_PRUNE_FAILED' },
       { status: 500 }
     );
   }
@@ -271,27 +280,57 @@ export async function POST(request: Request) {
     };
   });
 
-  const aiPlan = await generatePlanWithGemini({
-    stage,
-    score,
-    businessPlanText: (responseSet as { business_plan_text?: string | null }).business_plan_text ?? '',
-    startupProfileText: founderCtx.startupProfileText,
-    profileHints: founderCtx.profileHints,
-    followupQuestions,
-    followupAnswers,
-    snapshotArchive,
-    existingChecklist,
-    existingRoadmap,
-  });
+  let aiPlan;
+  try {
+    logEvent('info', 'questionnaire_submit_checklist_ai_start', { userId: user.id, stage: 'checklist_ai' });
+    aiPlan = await generatePlanWithGemini({
+      stage,
+      score,
+      businessPlanText: (responseSet as { business_plan_text?: string | null }).business_plan_text ?? '',
+      startupProfileText: founderCtx.startupProfileText,
+      profileHints: founderCtx.profileHints,
+      followupQuestions,
+      followupAnswers,
+      snapshotArchive,
+      existingChecklist,
+      existingRoadmap,
+    });
+  } catch (e) {
+    return jsonAiFailure('questionnaire_submit_checklist_ai_failed', user.id, 'checklist_ai', e, 502, {
+      assessment_submitted: true,
+      stage_persisted: true,
+    });
+  }
 
-  await persistAiGeneratedPlan(supabase, {
-    userId: user.id,
-    responseSetId: response_set_id,
-    questionnaireId: responseSet.questionnaire_id as string,
-    finalPlan: aiPlan,
-    existingChecklistRows: (existingChecklistRows ?? []) as ExistingChecklistRow[],
-    existingRoadmapRows: (existingRoadmapRows ?? []) as ExistingRoadmapRow[],
-  });
+  try {
+    await persistAiGeneratedPlan(supabase, {
+      userId: user.id,
+      responseSetId: response_set_id,
+      questionnaireId: responseSet.questionnaire_id as string,
+      finalPlan: aiPlan,
+      existingChecklistRows: (existingChecklistRows ?? []) as ExistingChecklistRow[],
+      existingRoadmapRows: (existingRoadmapRows ?? []) as ExistingRoadmapRow[],
+    });
+    jsonAiSuccess('questionnaire_submit_persist_ok', user.id, 'persist', {
+      checklist_new: (aiPlan?.checklist ?? []).length,
+      roadmap_new: (aiPlan?.roadmap ?? []).length,
+    });
+  } catch (e) {
+    logEvent('error', 'questionnaire_submit_persist_failed', {
+      userId: user.id,
+      stage: 'persist',
+      detail: e instanceof Error ? e.message : String(e),
+    });
+    return NextResponse.json(
+      {
+        error: 'Assessment was saved but storing generated tasks failed.',
+        code: 'CHECKLIST_PERSIST_FAILED',
+        detail: e instanceof Error ? e.message : String(e),
+        assessment_submitted: true,
+      },
+      { status: 500 }
+    );
+  }
 
   await supabase
     .from('response_sets')
@@ -303,6 +342,14 @@ export async function POST(request: Request) {
     })
     .eq('id', response_set_id)
     .eq('user_id', user.id);
+
+  logEvent('info', 'questionnaire_submit_complete', {
+    userId: user.id,
+    stage: 'complete',
+    success: true,
+    score,
+    business_stage: stage,
+  });
 
   return NextResponse.json({ score, stage, success: true });
 }

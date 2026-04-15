@@ -4,8 +4,10 @@ import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/api';
+import { formatApiError } from '@/lib/client-api-error';
 import { LoadingState } from '@/components/LoadingState';
 import { ExpandableText } from '@/components/ExpandableText';
+import { Markdown } from '@/components/Markdown';
 import type { TaskStatus } from '@/lib/types';
 
 type ChecklistRow = {
@@ -105,9 +107,12 @@ export default function DashboardPage() {
       } else if (guidanceRes.status === 503) {
         setGuidanceText(null);
         setGuidanceError(typeof g?.error === 'string' ? g.error : 'Guidance is temporarily unavailable.');
+      } else if (guidanceRes.status === 429) {
+        setGuidanceText(null);
+        setGuidanceError(formatApiError(g, 'Too many guidance requests. Please wait and refresh.'));
       } else {
         setGuidanceText(null);
-        setGuidanceError(typeof g?.error === 'string' ? g.error : 'Could not load guidance.');
+        setGuidanceError(formatApiError(g, 'Could not load guidance.'));
       }
     })();
     return () => {
@@ -404,12 +409,9 @@ export default function DashboardPage() {
               {guidanceLoading ? (
                 <p className="mt-3 text-sm text-[#666666]">Loading guidance…</p>
               ) : guidanceText ? (
-                <ExpandableText
-                  text={guidanceText}
-                  className="mt-3 text-sm leading-relaxed text-[#333333]"
-                  maxChars={200}
-                  label="Read full guidance"
-                />
+                <div className="mt-3 text-sm leading-relaxed text-[#333333]">
+                  <Markdown text={guidanceText} />
+                </div>
               ) : (
                 <p className="mt-3 text-sm text-[#666666]">
                   {guidanceError ?? 'Add your assessment and notebook context to get personalized guidance.'}

@@ -1,7 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { enforceAiRateLimit, jsonAiFailure, jsonAiSuccess } from '@/lib/api-ai-route';
+import { logEvent } from '@/lib/logger';
 import { generateTextWithGemini } from '@/lib/gemini';
 import { BMC_BLOCKS } from '@/lib/bmc';
+
+export const maxDuration = 60;
 
 async function loadBusinessSnapshotContext(
   supabase: ReturnType<typeof createServerSupabaseClient>,
@@ -89,6 +93,9 @@ export async function POST(request: NextRequest) {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+  const rl = await enforceAiRateLimit(supabase, 'canvas_feedback', user.id);
+  if (rl) return rl;
+
   const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).maybeSingle();
   if (profile?.role !== 'founder') {
     return NextResponse.json({ error: 'Founders only' }, { status: 403 });
@@ -140,12 +147,13 @@ Write structured feedback in Markdown with these sections:
 
 Keep under 1000 words. Reference both the assessment and the canvas when useful. If many blocks are empty, say so and suggest what to fill first.`;
 
+  logEvent('info', 'canvas_ai_feedback_start', { userId: user.id, stage: 'gemini' });
+
   let feedback: string;
   try {
     feedback = await generateTextWithGemini(prompt);
   } catch (e) {
-    const msg = e instanceof Error ? e.message : 'AI unavailable';
-    return NextResponse.json({ error: msg }, { status: 502 });
+    return jsonAiFailure('canvas_ai_feedback_failed', user.id, 'gemini', e, 502);
   }
 
   const now = new Date().toISOString();
@@ -172,7 +180,10 @@ Keep under 1000 words. Reference both the assessment and the canvas when useful.
       })
       .eq('id', row.id)
       .eq('user_id', user.id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) {
+      logEvent('error', 'canvas_ai_feedback_persist_failed', { userId: user.id, detail: error.message });
+      return NextResponse.json({ error: error.message, code: 'PERSIST_FAILED' }, { status: 500 });
+    }
   } else {
     const { error } = await supabase.from('business_model_canvases').insert({
       user_id: user.id,
@@ -182,8 +193,13 @@ Keep under 1000 words. Reference both the assessment and the canvas when useful.
       feedback_snapshots: merged,
       updated_at: now,
     });
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) {
+      logEvent('error', 'canvas_ai_feedback_insert_failed', { userId: user.id, detail: error.message });
+      return NextResponse.json({ error: error.message, code: 'PERSIST_FAILED' }, { status: 500 });
+    }
   }
+
+  jsonAiSuccess('canvas_ai_feedback_ok', user.id, 'done', { feedback_chars: feedback.length });
 
   return NextResponse.json({ feedback, ai_feedback_at: now, feedback_snapshots: merged });
 }

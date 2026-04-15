@@ -1,20 +1,40 @@
 import { NextResponse } from 'next/server';
-import { createServerSupabaseClient } from '@/lib/supabase-server';
-import { generatePlanWithGemini, persistAiGeneratedPlan, type AiMcq, type ExistingChecklistRow, type ExistingRoadmapRow } from '@/lib/ai-checklist-plan';
+import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import {
+  deleteNotStartedAiChecklistTasks,
+  generatePlanWithGemini,
+  persistAiGeneratedPlan,
+  type AiMcq,
+  type ExistingChecklistRow,
+  type ExistingRoadmapRow,
+} from '@/lib/ai-checklist-plan';
 import { getMergedFounderContextForAi } from '@/lib/founder-context';
+import { enforceAiRateLimit, jsonAiFailure, jsonAiSuccess } from '@/lib/api-ai-route';
+import { logEvent } from '@/lib/logger';
+import { enqueueAiJob } from '@/lib/ai-jobs';
 
 /** Re-run AI checklist/roadmap generation using latest submitted questionnaire + current startup/profile context. */
 export async function POST(request: Request) {
-  const authHeader = request.headers.get('authorization');
-  const token = authHeader?.replace(/^Bearer\s/i, '') ?? null;
+  const token = getTokenFromRequest(request);
   const supabase = createServerSupabaseClient(token);
   const {
     data: { user },
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
+  const rl = await enforceAiRateLimit(supabase, 'checklist_sync', user.id);
+  if (rl) return rl;
+
   const { data: profile } = await supabase.from('profiles').select('role').eq('id', user.id).maybeSingle();
   if (profile?.role !== 'founder') return NextResponse.json({ error: 'Founders only' }, { status: 403 });
+
+  const wantsAsync =
+    request.headers.get('x-vf-async') === '1' || new URL(request.url).searchParams.get('async') === '1';
+  if (wantsAsync) {
+    const { job, error } = await enqueueAiJob(supabase, user.id, 'checklist_sync', {});
+    if (error) return NextResponse.json({ error, code: 'ENQUEUE_FAILED' }, { status: 500 });
+    return NextResponse.json({ queued: true, job });
+  }
 
   const { data: latestRs } = await supabase
     .from('response_sets')
@@ -26,7 +46,7 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   if (!latestRs) {
-    return NextResponse.json({ error: 'Submit the questionnaire at least once before syncing AI tasks.' }, { status: 400 });
+    return NextResponse.json({ error: 'Submit the questionnaire at least once before syncing AI tasks.', code: 'NO_SUBMISSION' }, { status: 400 });
   }
 
   const response_set_id = latestRs.id as string;
@@ -40,7 +60,7 @@ export async function POST(request: Request) {
     .maybeSingle();
 
   if (!stageRow) {
-    return NextResponse.json({ error: 'No stage found for your latest submission.' }, { status: 400 });
+    return NextResponse.json({ error: 'No stage found for your latest submission.', code: 'NO_STAGE' }, { status: 400 });
   }
 
   const stage = stageRow.stage as string;
@@ -79,6 +99,20 @@ export async function POST(request: Request) {
         .filter(Boolean)
         .join(' | ')
     : '';
+
+  try {
+    await deleteNotStartedAiChecklistTasks(supabase, user.id);
+    logEvent('info', 'checklist_sync_pending_cleared', { userId: user.id, stage: 'prune' });
+  } catch (e) {
+    logEvent('error', 'checklist_sync_prune_failed', {
+      userId: user.id,
+      detail: e instanceof Error ? e.message : String(e),
+    });
+    return NextResponse.json(
+      { error: e instanceof Error ? e.message : 'Could not clear pending tasks.', code: 'CHECKLIST_PRUNE_FAILED' },
+      { status: 500 }
+    );
+  }
 
   const [{ data: existingChecklistRows }, { data: existingRoadmapRows }, founderCtx] = await Promise.all([
     supabase
@@ -144,26 +178,53 @@ export async function POST(request: Request) {
     };
   });
 
-  const aiPlan = await generatePlanWithGemini({
-    stage,
-    score,
-    businessPlanText: (latestRs as { business_plan_text?: string | null }).business_plan_text ?? '',
-    startupProfileText: founderCtx.startupProfileText,
-    profileHints: founderCtx.profileHints,
-    followupQuestions,
-    followupAnswers,
-    snapshotArchive,
-    existingChecklist,
-    existingRoadmap,
-  });
+  logEvent('info', 'checklist_sync_ai_start', { userId: user.id, stage: 'gemini' });
 
-  await persistAiGeneratedPlan(supabase, {
-    userId: user.id,
-    responseSetId: response_set_id,
-    questionnaireId: questionnaire_id,
-    finalPlan: aiPlan,
-    existingChecklistRows: (existingChecklistRows ?? []) as ExistingChecklistRow[],
-    existingRoadmapRows: (existingRoadmapRows ?? []) as ExistingRoadmapRow[],
+  let aiPlan;
+  try {
+    aiPlan = await generatePlanWithGemini({
+      stage,
+      score,
+      businessPlanText: (latestRs as { business_plan_text?: string | null }).business_plan_text ?? '',
+      startupProfileText: founderCtx.startupProfileText,
+      profileHints: founderCtx.profileHints,
+      followupQuestions,
+      followupAnswers,
+      snapshotArchive,
+      existingChecklist,
+      existingRoadmap,
+    });
+  } catch (e) {
+    return jsonAiFailure('checklist_sync_ai_failed', user.id, 'gemini', e, 502);
+  }
+
+  try {
+    await persistAiGeneratedPlan(supabase, {
+      userId: user.id,
+      responseSetId: response_set_id,
+      questionnaireId: questionnaire_id,
+      finalPlan: aiPlan,
+      existingChecklistRows: (existingChecklistRows ?? []) as ExistingChecklistRow[],
+      existingRoadmapRows: (existingRoadmapRows ?? []) as ExistingRoadmapRow[],
+    });
+  } catch (e) {
+    logEvent('error', 'checklist_sync_persist_failed', {
+      userId: user.id,
+      detail: e instanceof Error ? e.message : String(e),
+    });
+    return NextResponse.json(
+      {
+        error: 'AI ran but saving tasks failed.',
+        code: 'PERSIST_FAILED',
+        detail: e instanceof Error ? e.message : String(e),
+      },
+      { status: 500 }
+    );
+  }
+
+  jsonAiSuccess('checklist_sync_ok', user.id, 'done', {
+    checklist_new: (aiPlan?.checklist ?? []).length,
+    roadmap_new: (aiPlan?.roadmap ?? []).length,
   });
 
   return NextResponse.json({ success: true, message: 'Checklist and roadmap updated from your latest context.' });

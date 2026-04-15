@@ -1,4 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
+import { AiError } from '@/lib/ai-errors';
 import { generateJsonWithGemini, getGeminiModel } from '@/lib/gemini';
 
 /** Remove AI-generated checklist items the founder never started (pending). Keeps in_progress, submitted, approved, rejected. */
@@ -38,8 +39,13 @@ export async function generatePlanWithGemini(input: {
     evidence_count: number;
   }[];
   existingRoadmap: { ai_key: string | null; title: string | null; description: string | null; completed: boolean }[];
-}): Promise<AiGeneratedPlan | null> {
-  if (!getGeminiModel()) return null;
+}): Promise<AiGeneratedPlan> {
+  if (!process.env.GEMINI_API_KEY) {
+    throw new AiError('GEMINI_NOT_CONFIGURED', 'GEMINI_API_KEY is not configured on the server');
+  }
+  if (!getGeminiModel()) {
+    throw new AiError('GEMINI_INIT_FAILED', 'Could not initialize Gemini for checklist generation');
+  }
   const startupBlock = input.startupProfileText?.trim()
     ? `startup_profile_structured:\n${input.startupProfileText.trim()}`
     : 'startup_profile_structured:\n(none — founder has not filled the startup profile yet)';
@@ -99,8 +105,10 @@ Roadmap requirements:
 `;
   try {
     return await generateJsonWithGemini<AiGeneratedPlan>(prompt);
-  } catch {
-    return null;
+  } catch (e) {
+    if (e instanceof AiError) throw e;
+    const msg = e instanceof Error ? e.message : String(e);
+    throw new AiError('CHECKLIST_PLAN_GENERATION_FAILED', 'AI checklist generation failed', msg);
   }
 }
 

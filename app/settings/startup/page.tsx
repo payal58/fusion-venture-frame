@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/api';
+import { formatApiError } from '@/lib/client-api-error';
 import { LoadingState } from '@/components/LoadingState';
 
 const TARGETS = [
@@ -100,7 +101,7 @@ export default function StartupSettingsPage() {
     const j = await res.json().catch(() => ({}));
     setSyncing(false);
     if (!res.ok) {
-      setSyncMsg(j?.error || 'Sync failed');
+      setSyncMsg(formatApiError(j, 'Sync failed.'));
       return;
     }
     setSyncMsg(j?.message || 'Updated.');

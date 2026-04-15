@@ -4,8 +4,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/api';
+import { formatApiError } from '@/lib/client-api-error';
 import { BMC_BLOCKS, emptyBmcBlocks, type BmcBlockKey } from '@/lib/bmc';
 import { LoadingState } from '@/components/LoadingState';
+import { Markdown } from '@/components/Markdown';
 
 type FeedbackSnap = { at: string; feedback: string; blocks: Record<string, string> };
 
@@ -145,7 +147,7 @@ export default function BusinessModelCanvasPage() {
     setGenerating(false);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      setError(data?.error ?? 'Could not generate feedback.');
+      setError(formatApiError(data, 'Could not generate feedback.'));
       return;
     }
     setCanvas((c) =>
@@ -306,7 +308,7 @@ export default function BusinessModelCanvasPage() {
               </p>
               {canvas?.ai_feedback ? (
                 <div className="mt-4 max-h-[min(70vh,520px)] overflow-auto rounded-xl bg-[var(--vf-surface-hover)] p-4 text-sm leading-relaxed text-[var(--vf-text)]">
-                  <div className="whitespace-pre-wrap font-sans">{canvas.ai_feedback}</div>
+                  <Markdown text={canvas.ai_feedback} className="prose prose-sm max-w-none" />
                   {canvas.ai_feedback_at && (
                     <p className="mt-3 text-xs text-[var(--vf-muted)]">
                       Generated {new Date(canvas.ai_feedback_at).toLocaleString()}

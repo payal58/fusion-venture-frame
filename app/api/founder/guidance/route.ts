@@ -1,7 +1,10 @@
 import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { enforceAiRateLimit, jsonAiFailure, jsonAiSuccess } from '@/lib/api-ai-route';
+import { logEvent } from '@/lib/logger';
 import { generateTextWithGemini } from '@/lib/gemini';
+import { AiError } from '@/lib/ai-errors';
 
 export const maxDuration = 30;
 
@@ -16,9 +19,13 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
+  const rl = await enforceAiRateLimit(supabase, 'guidance', user.id);
+  if (rl) return rl;
+
   if (!process.env.GEMINI_API_KEY) {
+    logEvent('warn', 'guidance_skipped_no_key', { userId: user.id, stage: 'config' });
     return NextResponse.json(
-      { error: 'Guidance is temporarily unavailable.', guidance: null },
+      { error: 'Guidance is temporarily unavailable.', code: 'GEMINI_NOT_CONFIGURED', guidance: null },
       { status: 503 }
     );
   }
@@ -90,21 +97,36 @@ Rules:
 
 Guidance:`;
 
+  logEvent('info', 'guidance_generate_start', { userId: user.id, stage: 'gemini' });
+
   try {
     const guidance = await generateTextWithGemini(prompt);
     const trimmed = guidance.trim();
     if (!trimmed) {
-      return NextResponse.json({ error: 'Empty guidance.', guidance: null }, { status: 500 });
+      logEvent('warn', 'guidance_empty_output', { userId: user.id, stage: 'validate' });
+      return NextResponse.json(
+        { error: 'Empty guidance from model.', code: 'EMPTY_OUTPUT', guidance: null },
+        { status: 500 }
+      );
     }
+    jsonAiSuccess('guidance_generate_ok', user.id, 'done', { chars: trimmed.length });
     return NextResponse.json({ guidance: trimmed, source: 'gemini' });
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: 'Could not load guidance right now.',
-        detail: err instanceof Error ? err.message : String(err),
-        guidance: null,
-      },
-      { status: 502 }
-    );
+    // Guidance is non-critical. If the model is overloaded/unavailable, fail softly so the dashboard
+    // doesn't show "Bad Gateway" for an optional widget.
+    const code =
+      err instanceof AiError ? err.code : typeof (err as any)?.code === 'string' ? String((err as any).code) : null;
+    if (
+      code === 'GEMINI_ALL_MODELS_FAILED' ||
+      code === 'GEMINI_GENERATION_FAILED' ||
+      code === 'GEMINI_INIT_FAILED'
+    ) {
+      logEvent('warn', 'guidance_soft_fail', { userId: user.id, stage: 'gemini', code });
+      return NextResponse.json(
+        { guidance: null, source: 'gemini', code: 'GUIDANCE_TEMPORARILY_UNAVAILABLE' },
+        { status: 200 }
+      );
+    }
+    return jsonAiFailure('guidance_generate_failed', user.id, 'gemini', err, 502, { guidance: null });
   }
 }

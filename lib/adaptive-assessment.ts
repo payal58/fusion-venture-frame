@@ -1,4 +1,5 @@
 import type { BusinessStageName } from '@/lib/types';
+import { AiError } from '@/lib/ai-errors';
 import { generateJsonWithGemini } from '@/lib/gemini';
 
 const STAGES: BusinessStageName[] = ['idea', 'validation', 'early_revenue', 'growth'];
@@ -128,7 +129,13 @@ export async function scoreAssessmentWithGemini(params: {
   snapshotArchive: string;
 }): Promise<GeminiScoreResult> {
   const prompt = buildScoreFromAnswersPrompt(params);
-  const raw = await generateJsonWithGemini<Record<string, unknown>>(prompt);
+  let raw: Record<string, unknown>;
+  try {
+    raw = await generateJsonWithGemini<Record<string, unknown>>(prompt);
+  } catch (e) {
+    if (e instanceof AiError) throw e;
+    throw new AiError('ASSESSMENT_SCORE_FAILED', 'Could not score assessment with AI', e instanceof Error ? e.message : String(e));
+  }
   const score = Math.min(100, Math.max(0, Math.round(Number(raw.score) || 0)));
   const stage = coerceStage(raw.stage);
   const inferred =
@@ -143,5 +150,14 @@ export async function generateAdaptiveQuestionnaireJson(
   params: Parameters<typeof buildAdaptiveQuestionnairePrompt>[0]
 ): Promise<GeneratedQuestionnaire> {
   const prompt = buildAdaptiveQuestionnairePrompt(params);
-  return generateJsonWithGemini<GeneratedQuestionnaire>(prompt);
+  try {
+    return await generateJsonWithGemini<GeneratedQuestionnaire>(prompt);
+  } catch (e) {
+    if (e instanceof AiError) throw e;
+    throw new AiError(
+      'ADAPTIVE_QUESTIONS_FAILED',
+      'Could not generate adaptive questions',
+      e instanceof Error ? e.message : String(e)
+    );
+  }
 }

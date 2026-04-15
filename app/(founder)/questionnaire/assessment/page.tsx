@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuth } from '@/lib/auth';
 import { authHeaders } from '@/lib/api';
+import { formatApiError } from '@/lib/client-api-error';
 import { LoadingState } from '@/components/LoadingState';
 
 type FollowupMcq = {
@@ -30,6 +31,8 @@ export default function AssessmentPage() {
   const [followupQuestions, setFollowupQuestions] = useState<FollowupMcq[]>([]);
   const [followupAnswers, setFollowupAnswers] = useState<Record<string, string>>({});
   const [followupSource, setFollowupSource] = useState<string | null>(null);
+  const [followupsJobId, setFollowupsJobId] = useState<string | null>(null);
+  const [followupsJobStatus, setFollowupsJobStatus] = useState<string | null>(null);
   const [submitted, setSubmitted] = useState(false);
   const [contextHistory, setContextHistory] = useState<
     { id: string; business_plan_text: string | null; business_plan_file_name: string | null; notes: string | null; created_at: string }[]
@@ -136,6 +139,7 @@ export default function AssessmentPage() {
   useEffect(() => {
     if (!responseSetId) return;
     if (followupQuestions.length === 0) return;
+    if (followupsJobId) return;
 
     const t = setTimeout(async () => {
       const tokenValue = await getAccessToken();
@@ -285,7 +289,7 @@ export default function AssessmentPage() {
     setGeneratingFollowups(true);
     setError(null);
     const tokenFollowups = await getAccessToken();
-    const res = await fetch('/api/questionnaire/followups', {
+    const res = await fetch('/api/questionnaire/followups?async=1', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...authHeaders(tokenFollowups) },
       body: JSON.stringify({ response_set_id: rsId, action: 'generate' }),
@@ -293,27 +297,85 @@ export default function AssessmentPage() {
     setGeneratingFollowups(false);
     const data = await res.json().catch(() => null);
     if (!res.ok) {
-      setError(data?.error ?? data?.detail ?? 'Could not generate questions.');
+      setError(formatApiError(data, 'Could not generate questions.'));
       return;
     }
-    setFollowupSource(typeof data?.source === 'string' ? data.source : null);
-    const normalized = (Array.isArray(data?.questions) ? (data.questions as unknown[]) : [])
-      .map((q, i) => {
-        if (!q || typeof q !== 'object') return null;
-        const obj = q as { id?: string; question?: string; options?: { id?: string; label?: string }[] };
-        const opts = Array.isArray(obj.options) ? obj.options : [];
-        const clean = opts
-          .map((o, j) => ({ id: o?.id ?? String.fromCharCode(97 + j), label: (o?.label ?? '').toString().trim() }))
-          .filter((o) => o.label.length > 0)
-          .slice(0, 4);
-        if (!obj.question?.trim() || clean.length === 0) return null;
-        while (clean.length < 4) clean.push({ id: `x${clean.length + 1}`, label: 'Not sure yet' });
-        return { id: (obj.id ?? `q${i + 1}`).toString(), question: obj.question, options: clean };
-      })
-      .filter(Boolean) as FollowupMcq[];
-    setFollowupQuestions(normalized);
-    setFollowupAnswers({});
+
+    if (data?.queued && data?.job?.id) {
+      setFollowupsJobId(String(data.job.id));
+      setFollowupSource('gemini');
+      setFollowupsJobStatus('queued');
+      return;
+    }
+
+    setError('Unexpected response from server.');
   };
+
+  useEffect(() => {
+    if (!followupsJobId) return;
+    if (!user?.id) return;
+
+    let cancelled = false;
+    const poll = async () => {
+      const t = await getAccessToken();
+      const res = await fetch(`/api/ai/jobs?id=${encodeURIComponent(followupsJobId)}`, { headers: authHeaders(t) });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        if (!cancelled) setError(formatApiError(data, 'Could not fetch job status.'));
+        return;
+      }
+      const job = data?.job;
+      const status = String(job?.status ?? '');
+      if (!cancelled) setFollowupsJobStatus(status || null);
+      if (status === 'succeeded') {
+        const questions = Array.isArray(job?.result?.questions) ? (job.result.questions as unknown[]) : [];
+        const normalized = questions
+          .map((q, i) => {
+            if (!q || typeof q !== 'object') return null;
+            const obj = q as { id?: string; question?: string; options?: { id?: string; label?: string }[] };
+            const opts = Array.isArray(obj.options) ? obj.options : [];
+            const clean = opts
+              .map((o, j) => ({
+                id: o?.id ?? String.fromCharCode(97 + j),
+                label: (o?.label ?? '').toString().trim(),
+              }))
+              .filter((o) => o.label.length > 0)
+              .slice(0, 4);
+            if (!obj.question?.trim() || clean.length === 0) return null;
+            while (clean.length < 4) clean.push({ id: `x${clean.length + 1}`, label: 'Not sure yet' });
+            return { id: (obj.id ?? `q${i + 1}`).toString(), question: obj.question, options: clean };
+          })
+          .filter(Boolean) as FollowupMcq[];
+
+        if (!cancelled) {
+          const prevIds = new Set(followupQuestions.map((q) => q.id));
+          const nextIds = new Set(normalized.map((q) => q.id));
+          const changed =
+            prevIds.size !== nextIds.size || [...prevIds].some((id) => !nextIds.has(id));
+          setFollowupQuestions(normalized);
+          // Only clear answers if the question set actually changed.
+          if (changed) setFollowupAnswers({});
+          setFollowupsJobId(null);
+          setFollowupsJobStatus(null);
+        }
+        return;
+      }
+      if (status === 'failed') {
+        if (!cancelled) {
+          setError(job?.error ? String(job.error) : 'AI job failed.');
+          setFollowupsJobId(null);
+          setFollowupsJobStatus(null);
+        }
+        return;
+      }
+      if (!cancelled) setTimeout(poll, 1200);
+    };
+
+    void poll();
+    return () => {
+      cancelled = true;
+    };
+  }, [followupsJobId, user?.id]);
 
   const handleSubmit = async () => {
     if (followupQuestions.length === 0) {
@@ -353,7 +415,7 @@ export default function AssessmentPage() {
     const data = await res.json();
     setSubmitting(false);
     if (!res.ok) {
-      setError(data?.error || 'Submit failed.');
+      setError(formatApiError(data, 'Submit failed.'));
       return;
     }
     if (typeof window !== 'undefined') {
@@ -467,8 +529,13 @@ export default function AssessmentPage() {
               onClick={() => void generateFollowups()}
               className="vf-btn-primary mt-4 px-6 disabled:opacity-50"
             >
-              {generatingFollowups ? 'Creating questions…' : 'Generate my questions'}
+              {generatingFollowups || followupsJobId ? 'Creating questions…' : 'Generate my questions'}
             </button>
+            {followupsJobId && (
+              <p className="mt-3 text-xs text-[#888888]">
+                Status: <span className="font-semibold">{followupsJobStatus ?? 'working'}</span>
+              </p>
+            )}
 
             {followupQuestions.length === 0 ? (
               <p className="mt-4 text-sm text-[#666666]">Type your idea above — your draft saves automatically — then generate.</p>

@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server';
 import 'pdf-parse/worker';
 import { PDFParse } from 'pdf-parse';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
+import { logEvent } from '@/lib/logger';
+import { validateIntakeAttachment } from '@/lib/upload-validation';
 
 async function extractFileText(file: File): Promise<string> {
   const ext = file.name.split('.').pop()?.toLowerCase() ?? '';
@@ -50,12 +52,24 @@ export async function POST(request: Request) {
   let extracted = '';
   let fileName: string | null = null;
   if (file && file.size > 0) {
+    const v = validateIntakeAttachment(file);
+    if (!v.ok) {
+      logEvent('warn', 'intake_upload_rejected', { userId: user.id, reason: v.error });
+      return NextResponse.json({ error: v.error, code: 'INVALID_UPLOAD' }, { status: 400 });
+    }
     try {
       extracted = await extractFileText(file);
       fileName = file.name;
     } catch (err) {
+      logEvent('warn', 'intake_parse_failed', {
+        userId: user.id,
+        detail: err instanceof Error ? err.message : String(err),
+      });
       return NextResponse.json(
-        { error: err instanceof Error ? err.message : 'Could not parse uploaded file' },
+        {
+          error: err instanceof Error ? err.message : 'Could not parse uploaded file',
+          code: 'PARSE_FAILED',
+        },
         { status: 400 }
       );
     }
@@ -84,7 +98,9 @@ export async function POST(request: Request) {
   });
 
   if (insertErr) {
-    return NextResponse.json({ error: insertErr.message }, { status: 500 });
+    logEvent('error', 'intake_history_insert_failed', { userId: user.id, detail: insertErr.message });
+    return NextResponse.json({ error: insertErr.message, code: 'DB_INSERT_FAILED' }, { status: 500 });
   }
+  logEvent('info', 'intake_ok', { userId: user.id, response_set_id: responseSetId, has_file: Boolean(fileName) });
   return NextResponse.json({ ok: true, extracted_chars: mergedText.length });
 }

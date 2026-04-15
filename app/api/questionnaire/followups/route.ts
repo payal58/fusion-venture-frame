@@ -1,12 +1,15 @@
 import { NextResponse } from 'next/server';
 import { createServerSupabaseClient, getTokenFromRequest } from '@/lib/supabase-server';
-
-export const maxDuration = 60;
+import { enforceAiRateLimit, jsonAiFailure, jsonAiSuccess } from '@/lib/api-ai-route';
+import { logEvent } from '@/lib/logger';
+import { enqueueAiJob } from '@/lib/ai-jobs';
 import {
   generateAdaptiveQuestionnaireJson,
   normalizeMcqList,
   type AdaptiveMcq,
 } from '@/lib/adaptive-assessment';
+
+export const maxDuration = 60;
 
 async function loadSnapshotArchive(
   supabase: ReturnType<typeof createServerSupabaseClient>,
@@ -76,8 +79,38 @@ export async function POST(request: Request) {
       .update({ ai_followup_answers: answers, updated_at: new Date().toISOString() })
       .eq('id', responseSetId)
       .eq('user_id', user.id);
-    if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+    if (error) return NextResponse.json({ error: error.message, code: 'SAVE_ANSWERS_FAILED' }, { status: 500 });
     return NextResponse.json({ ok: true });
+  }
+
+  const rl = await enforceAiRateLimit(supabase, 'followups', user.id);
+  if (rl) return rl;
+
+  const wantsAsync =
+    request.headers.get('x-vf-async') === '1' || new URL(request.url).searchParams.get('async') === '1';
+  if (wantsAsync) {
+    // De-dupe: prevent multiple queued jobs from racing and later wiping state.
+    // If the user clicks generate multiple times, keep only the newest queued followups job.
+    await supabase
+      .from('ai_jobs')
+      .delete()
+      .eq('user_id', user.id)
+      .eq('job_type', 'followups_generate')
+      .eq('status', 'queued')
+      .contains('payload', { response_set_id: responseSetId });
+
+    const { job, error } = await enqueueAiJob(supabase, user.id, 'followups_generate', {
+      response_set_id: responseSetId,
+    });
+    if (error) return NextResponse.json({ error, code: 'ENQUEUE_FAILED' }, { status: 500 });
+
+    // Dev convenience: auto-run a worker tick so local dev doesn't require a cron/runner.
+    if (process.env.NODE_ENV !== 'production' && process.env.AI_JOBS_AUTO_RUN_IN_DEV === '1') {
+      const { runAiJobsOnce } = await import('@/lib/ai-job-runner');
+      void runAiJobsOnce(3).catch(() => null);
+    }
+
+    return NextResponse.json({ queued: true, job });
   }
 
   const snapshotArchive = await loadSnapshotArchive(supabase, user.id, responseSetId);
@@ -86,28 +119,24 @@ export async function POST(request: Request) {
 
   if (!businessContext) {
     return NextResponse.json(
-      { error: 'Add a few sentences about your idea in the text box (your draft saves automatically), then generate questions.' },
+      {
+        error: 'Add a few sentences about your idea in the text box (your draft saves automatically), then generate questions.',
+        code: 'MISSING_CONTEXT',
+      },
       { status: 400 }
     );
   }
 
+  logEvent('info', 'followups_generate_start', { userId: user.id, stage: 'generate', response_set_id: responseSetId });
+
   let generated: { questions?: AdaptiveMcq[] };
   try {
-    if (!process.env.GEMINI_API_KEY) {
-      throw new Error('GEMINI_API_KEY missing on server');
-    }
     generated = await generateAdaptiveQuestionnaireJson({
       businessContext: draftContext || businessContext.slice(0, 12000),
       snapshotArchive: snapshotArchive || '(no snapshot rows yet)',
     });
   } catch (err) {
-    return NextResponse.json(
-      {
-        error: 'Could not generate questions. Try again in a moment.',
-        detail: err instanceof Error ? err.message : String(err),
-      },
-      { status: 502 }
-    );
+    return jsonAiFailure('followups_generate_failed', user.id, 'generate', err, 502);
   }
 
   const normalized = normalizeMcqList({ questions: generated.questions }, 8);
@@ -116,7 +145,18 @@ export async function POST(request: Request) {
     .slice(0, 6);
 
   if (deduped.length < 4) {
-    return NextResponse.json({ error: 'AI returned too few questions. Please try again.' }, { status: 500 });
+    logEvent('warn', 'followups_insufficient_questions', {
+      userId: user.id,
+      stage: 'validate',
+      got: deduped.length,
+    });
+    return NextResponse.json(
+      {
+        error: 'AI returned too few questions. Please try again.',
+        code: 'INSUFFICIENT_QUESTIONS',
+      },
+      { status: 500 }
+    );
   }
 
   const { error: upErr } = await supabase
@@ -131,8 +171,11 @@ export async function POST(request: Request) {
     .eq('status', 'draft');
 
   if (upErr) {
-    return NextResponse.json({ error: upErr.message }, { status: 500 });
+    logEvent('error', 'followups_persist_failed', { userId: user.id, stage: 'persist', detail: upErr.message });
+    return NextResponse.json({ error: upErr.message, code: 'PERSIST_FAILED' }, { status: 500 });
   }
+
+  jsonAiSuccess('followups_generate_ok', user.id, 'done', { count: deduped.length });
 
   return NextResponse.json({
     source: 'gemini',

@@ -2,6 +2,16 @@ import { NextResponse } from 'next/server';
 import type { NextRequest } from 'next/server';
 import { requireAdmin } from '@/lib/admin-auth';
 
+function startOfDayIso(d: Date) {
+  const x = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0));
+  return x.toISOString();
+}
+
+function dayKeyUtc(iso: string) {
+  const d = new Date(iso);
+  return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate(), 0, 0, 0, 0)).toISOString().slice(0, 10);
+}
+
 export async function GET(request: NextRequest) {
   const admin = await requireAdmin(request);
   if (!admin.ok) return admin.response;
@@ -11,6 +21,8 @@ export async function GET(request: NextRequest) {
   const d1 = new Date(now - 1 * 86400000).toISOString();
   const d7 = new Date(now - 7 * 86400000).toISOString();
   const d30 = new Date(now - 30 * 86400000).toISOString();
+  const d60 = new Date(now - 60 * 86400000).toISOString();
+  const todayStart = startOfDayIso(new Date());
   const inactiveDays = 14;
   const stale = new Date(now - inactiveDays * 86400000).toISOString();
 
@@ -22,6 +34,8 @@ export async function GET(request: NextRequest) {
     tasksRes,
     analyticsRes,
     profilesFaculty,
+    aiJobsTodayRes,
+    aiJobs7dRes,
   ] = await Promise.all([
     supabase.from('profiles').select('id', { count: 'exact', head: true }).eq('role', 'founder'),
     supabase.from('response_sets').select('user_id, submitted_at, status').eq('status', 'submitted'),
@@ -30,6 +44,8 @@ export async function GET(request: NextRequest) {
     supabase.from('user_checklist_tasks').select('id, user_id, status, updated_at'),
     supabase.from('analytics_events').select('user_id, path, event_type, created_at').gte('created_at', d30),
     supabase.from('profiles').select('faculty').eq('role', 'founder').not('faculty', 'is', null),
+    supabase.from('ai_jobs').select('id, status, created_at', { count: 'exact' }).gte('created_at', todayStart),
+    supabase.from('ai_jobs').select('id, status, created_at').gte('created_at', d7),
   ]);
 
   const founders = foundersRes.count ?? 0;
@@ -92,9 +108,93 @@ export async function GET(request: NextRequest) {
 
   const usersNeverSubmitted = Math.max(0, founders - submittedUserIds.size);
 
+  const aiJobsToday = (aiJobsTodayRes.data ?? []) as { status: string; created_at: string }[];
+  const aiUsageToday = aiJobsToday.length;
+  const aiFailuresToday = aiJobsToday.filter((j) => j.status === 'failed').length;
+
+  const aiJobs7d = (aiJobs7dRes.data ?? []) as { status: string; created_at: string }[];
+  const ai7dByDay: Record<string, { total: number; failed: number }> = {};
+  for (const j of aiJobs7d) {
+    const k = dayKeyUtc(j.created_at);
+    if (!ai7dByDay[k]) ai7dByDay[k] = { total: 0, failed: 0 };
+    ai7dByDay[k]!.total += 1;
+    if (j.status === 'failed') ai7dByDay[k]!.failed += 1;
+  }
+
+  const task60d = tasks.filter((t) => (t.updated_at ?? '') >= d60);
+  const taskByDay: Record<string, { submitted: number; approved: number }> = {};
+  for (const t of task60d) {
+    if (!t.updated_at) continue;
+    const k = dayKeyUtc(t.updated_at);
+    if (!taskByDay[k]) taskByDay[k] = { submitted: 0, approved: 0 };
+    if (t.status === 'submitted') taskByDay[k]!.submitted += 1;
+    if (t.status === 'approved') taskByDay[k]!.approved += 1;
+  }
+
+  const pendingReviewTasks = tasks
+    .filter((t) => t.status === 'submitted')
+    .sort((a, b) => new Date(b.updated_at ?? 0).getTime() - new Date(a.updated_at ?? 0).getTime())
+    .slice(0, 25) as { user_id: string; status: string; updated_at?: string | null; id?: string }[];
+
+  const pendingUserIds = [...new Set(pendingReviewTasks.map((t) => t.user_id))];
+  const { data: pendingProfiles } =
+    pendingUserIds.length > 0
+      ? await supabase.from('profiles').select('id, email, full_name').in('id', pendingUserIds)
+      : { data: [] as any[] };
+  const pendingProfileById = Object.fromEntries((pendingProfiles ?? []).map((p: any) => [p.id, p]));
+
+  const pendingReviews = pendingReviewTasks.map((t) => {
+    const p = pendingProfileById[t.user_id];
+    return {
+      user_id: t.user_id,
+      task_id: (t as any).id ?? null,
+      updated_at: t.updated_at ?? null,
+      founder_name: p?.full_name ?? null,
+      founder_email: p?.email ?? null,
+    };
+  });
+
+  const needsAttention = [
+    {
+      key: 'users_never_submitted_questionnaire',
+      label: 'Never submitted questionnaire',
+      count: usersNeverSubmitted,
+      severity: usersNeverSubmitted > 0 ? 'high' : 'ok',
+    },
+    {
+      key: 'inactive_task_updates_14d',
+      label: `Stale task updates (${inactiveDays}d)`,
+      count: taskUpdatesStale,
+      severity: taskUpdatesStale > 0 ? 'medium' : 'ok',
+    },
+    {
+      key: 'ai_failures_today',
+      label: 'AI failures today',
+      count: aiFailuresToday,
+      severity: aiFailuresToday > 0 ? 'medium' : 'ok',
+    },
+    {
+      key: 'pending_reviews',
+      label: 'Pending task reviews',
+      count: tasks.filter((t) => t.status === 'submitted').length,
+      severity: tasks.filter((t) => t.status === 'submitted').length > 0 ? 'medium' : 'ok',
+    },
+  ];
+
   return NextResponse.json({
+    kpis: {
+      total_founders: founders,
+      active_users: dau,
+      completion_rate_pct: questionnaireCompletionRate,
+      ai_usage_today: aiUsageToday,
+    },
     funnel: {
       founders,
+      signup_to_submit: {
+        signups_total: founders,
+        submitted_users_total: submittedUserIds.size,
+        conversion_rate_pct: questionnaireCompletionRate,
+      },
       questionnaire_completed_users: submittedUserIds.size,
       questionnaire_completion_rate_pct: questionnaireCompletionRate,
       draft_in_progress_users: draftsNotSubmitted,
@@ -107,6 +207,12 @@ export async function GET(request: NextRequest) {
       task_approved_count: approvedTasks,
       task_approval_rate_pct: taskApprovalRate,
     },
+    task_completion: {
+      window_days: 60,
+      by_day: Object.entries(taskByDay)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([day, v]) => ({ day, submitted: v.submitted, approved: v.approved })),
+    },
     engagement: {
       dau,
       wau,
@@ -114,6 +220,18 @@ export async function GET(request: NextRequest) {
       analytics_events_sample_days: 30,
       note: 'Session length and per-feature time require extended client tracking; page views are recorded when Analytics is enabled.',
     },
+    ai: {
+      usage_today: aiUsageToday,
+      failures_today: aiFailuresToday,
+      by_day_7d: Object.entries(ai7dByDay)
+        .sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([day, v]) => ({ day, total: v.total, failed: v.failed })),
+    },
+    reviews: {
+      pending_reviews_count: tasks.filter((t) => t.status === 'submitted').length,
+      pending_reviews: pendingReviews,
+    },
+    needs_attention: needsAttention,
     feature_usage: {
       top_paths: topPaths,
       task_status_breakdown: byStatus,
