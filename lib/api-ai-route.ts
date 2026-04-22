@@ -26,6 +26,9 @@ export async function enforceAiRateLimit(
   route: AiRouteKey,
   userIdMaybe?: string
 ): Promise<NextResponse | null> {
+  // Allow disabling app-side throttling entirely (useful for debugging).
+  if (process.env.AI_RATE_LIMIT_DISABLED === '1') return null;
+
   const max = rateLimitMax(ROUTE_ENV[route], ROUTE_DEFAULT_MAX[route]);
   const durableEnabled = process.env.AI_RATE_LIMIT_MODE === 'pg';
 

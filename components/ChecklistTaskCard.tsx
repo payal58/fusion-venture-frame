@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import type { TaskStatus } from '@/lib/types';
+import { ExpandableText } from '@/components/ExpandableText';
 
 export type TaskEvidenceItem = {
   id: string;
@@ -172,7 +173,9 @@ export function ChecklistTaskCard({
               </span>
             </div>
             {description && (
-              <p className="mt-1 line-clamp-2 text-sm leading-relaxed text-[#666666] sm:line-clamp-1">{description}</p>
+              <div className="mt-1 text-sm leading-relaxed text-[#666666]">
+                <ExpandableText text={description} maxChars={140} label="Read full description" />
+              </div>
             )}
             <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#888888]">
               {hasEvidence && <span className="font-semibold text-[#1E5F8E]">{evidence.length} file(s)</span>}

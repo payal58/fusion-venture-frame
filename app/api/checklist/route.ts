@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
 
   const { data: rows, error } = await supabase
     .from('user_checklist_tasks')
-    .select('*')
+    .select('id, user_id, template_id, status, title, description, personalized_title, personalized_description, consultant_feedback, updated_at, created_at, order_index')
     .eq('user_id', user.id)
     // AI-only: hide any legacy template-based tasks
     .is('template_id', null)
@@ -43,7 +43,11 @@ export async function GET(request: NextRequest) {
     templateIds.length > 0
       ? supabase.from('checklist_templates').select('id, title, description, order_index').in('id', templateIds)
       : Promise.resolve({ data: [] as unknown[], error: null } as never),
-    supabase.from('task_evidence').select('id, user_task_id, file_name, created_at').in('user_task_id', taskIds),
+    supabase
+      .from('task_evidence')
+      .select('id, user_task_id, file_name, created_at')
+      .in('user_task_id', taskIds)
+      .order('created_at', { ascending: false }),
   ]);
 
   const tplById = Object.fromEntries((templates ?? []).map((t) => [t.id, t]));

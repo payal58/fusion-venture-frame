@@ -193,7 +193,15 @@ export async function DELETE(request: Request) {
   const id = searchParams.get('id')?.trim();
   if (!id) return NextResponse.json({ error: 'id required' }, { status: 400 });
 
-  const { error } = await supabase.from('response_set_context_history').delete().eq('id', id).eq('user_id', user.id);
+  const { data, error } = await supabase
+    .from('response_set_context_history')
+    .delete()
+    .eq('id', id)
+    .eq('user_id', user.id)
+    .select('id');
   if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (!data || data.length === 0) {
+    return NextResponse.json({ error: 'Snapshot not found or not permitted.' }, { status: 404 });
+  }
   return NextResponse.json({ ok: true });
 }

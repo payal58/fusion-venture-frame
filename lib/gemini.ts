@@ -1,7 +1,31 @@
 import { GoogleGenerativeAI } from '@google/generative-ai';
 import { AiError } from '@/lib/ai-errors';
 
-const DEFAULT_MODEL_CANDIDATES = ['gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-1.5-flash-latest'] as const;
+// Keep defaults conservative: models in older families may not support generateContent on v1beta.
+const DEFAULT_MODEL_CANDIDATES = ['gemini-2.0-flash', 'gemini-2.5-flash'] as const;
+
+const disabledModels = new Set<string>();
+
+function isModelNotFoundError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  return (
+    msg.includes('[404') &&
+    (msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('is not found')) &&
+    msg.toLowerCase().includes('models/')
+  );
+}
+
+function isQuotaOrRateLimitError(err: unknown): { retryAfterSec: number | null } | null {
+  const msg = err instanceof Error ? err.message : String(err ?? '');
+  if (!msg.includes('[429')) return null;
+  const m = msg.match(/retry(?:\s+in)?\s+([0-9]+(\.[0-9]+)?)s/i);
+  const retryAfterSec = m ? Math.max(1, Math.ceil(Number(m[1]))) : null;
+  return { retryAfterSec };
+}
+
+async function sleep(ms: number) {
+  await new Promise((r) => setTimeout(r, ms));
+}
 
 function stripCodeFences(text: string): string {
   return text
@@ -31,8 +55,10 @@ function extractJsonString(raw: string): string {
 export function getGeminiModel(modelName?: string) {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
+  const chosen = (modelName ?? 'gemini-2.0-flash').trim();
+  if (!chosen || disabledModels.has(chosen)) return null;
   const client = new GoogleGenerativeAI(apiKey);
-  return client.getGenerativeModel({ model: modelName ?? 'gemini-2.0-flash' });
+  return client.getGenerativeModel({ model: chosen });
 }
 
 function jsonCandidates(): string[] {
@@ -75,19 +101,44 @@ async function generateJsonWithGeminiForModel<T>(modelName: string, prompt: stri
   };
 
   try {
-    const result = await model.generateContent({
-      contents: [{ role: 'user', parts: [{ text: prompt }] }],
-      generationConfig: {
-        maxOutputTokens: 8192,
-        responseMimeType: 'application/json',
-      },
-    });
+    const doCall = async () =>
+      model.generateContent({
+        contents: [{ role: 'user', parts: [{ text: prompt }] }],
+        generationConfig: {
+          maxOutputTokens: 8192,
+          responseMimeType: 'application/json',
+        },
+      });
+
+    let result;
+    try {
+      result = await doCall();
+    } catch (e) {
+      const rl = isQuotaOrRateLimitError(e);
+      if (rl?.retryAfterSec) {
+        // Small auto-retry for transient per-minute throttling.
+        await sleep(Math.min(15, rl.retryAfterSec) * 1000);
+        result = await doCall();
+      } else {
+        throw e;
+      }
+    }
+
     const text = result.response.text();
     return parse(text);
   } catch (first) {
     if (first instanceof AiError) throw first;
+    if (isModelNotFoundError(first)) {
+      disabledModels.add(modelName);
+      throw new AiError(
+        'GEMINI_MODEL_NOT_FOUND',
+        'Gemini model is not available for generateContent',
+        `[${modelName}] ${first instanceof Error ? first.message : String(first)}`
+      );
+    }
     try {
-      const result = await model.generateContent({
+      const doFallback = async () =>
+        model.generateContent({
         contents: [
           {
             role: 'user',
@@ -100,10 +151,32 @@ async function generateJsonWithGeminiForModel<T>(modelName: string, prompt: stri
         ],
         generationConfig: { maxOutputTokens: 8192 },
       });
+
+      let result;
+      try {
+        result = await doFallback();
+      } catch (e) {
+        const rl = isQuotaOrRateLimitError(e);
+        if (rl?.retryAfterSec) {
+          await sleep(Math.min(15, rl.retryAfterSec) * 1000);
+          result = await doFallback();
+        } else {
+          throw e;
+        }
+      }
+
       const text = result.response.text();
       return parse(text);
     } catch (second) {
       if (second instanceof AiError) throw second;
+      if (isModelNotFoundError(second)) {
+        disabledModels.add(modelName);
+        throw new AiError(
+          'GEMINI_MODEL_NOT_FOUND',
+          'Gemini model is not available for generateContent',
+          `[${modelName}] ${second instanceof Error ? second.message : String(second)}`
+        );
+      }
       const m1 = first instanceof Error ? first.message : String(first);
       const m2 = second instanceof Error ? second.message : String(second);
       throw new AiError(
@@ -127,6 +200,8 @@ export async function generateJsonWithGemini<T>(prompt: string): Promise<T> {
     } catch (e) {
       lastErr = e;
       if (e instanceof AiError && e.code === 'GEMINI_NOT_CONFIGURED') throw e;
+      // If a model is not supported, skip to next candidate.
+      if (e instanceof AiError && e.code === 'GEMINI_MODEL_NOT_FOUND') continue;
     }
   }
   if (lastErr instanceof AiError) throw lastErr;
@@ -147,11 +222,26 @@ export async function generateTextWithGemini(prompt: string): Promise<string> {
       if (!model) {
         throw new AiError('GEMINI_INIT_FAILED', 'Gemini client initialization failed');
       }
-      const result = await model.generateContent(prompt);
-      return result.response.text().trim();
+      const doCall = async () => model.generateContent(prompt);
+      try {
+        const result = await doCall();
+        return result.response.text().trim();
+      } catch (e) {
+        const rl = isQuotaOrRateLimitError(e);
+        if (rl?.retryAfterSec) {
+          await sleep(Math.min(15, rl.retryAfterSec) * 1000);
+          const result = await doCall();
+          return result.response.text().trim();
+        }
+        throw e;
+      }
     } catch (e) {
       lastErr = e;
       if (e instanceof AiError && e.code === 'GEMINI_NOT_CONFIGURED') throw e;
+      if (isModelNotFoundError(e)) {
+        disabledModels.add(modelName);
+        continue;
+      }
     }
   }
   if (lastErr instanceof AiError) throw lastErr;
